@@ -251,10 +251,11 @@ the Gradle task. In the browser:
 2. **Add new plugin**, and give it the id `com.dr5hx.vfox.integrator` — it must match `plugin.xml`
    exactly, because the id is what later uploads are matched against.
 3. Add a **license** (already in the repository as [LICENSE](LICENSE), MIT) and the vendor details.
-4. Upload `build/distributions/vfox-integrator-1.0.0-alpha01-signed.zip` (see below for building it
+4. Upload `build/distributions/vfox-integrator-<version>-signed.zip` (see below for building it
    signed). Verify that the *uploaded* archive is the signed one.
 
-After that first upload, later versions go through Gradle.
+After that first upload, later versions go through Gradle. The plugin's own first upload used
+`vfox-integrator-1.0.0-alpha01-signed.zip`; every later one has gone through `publish.ps1`.
 
 ### Each release
 

@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-28
+
+### Fixed
+
+- The plugin now ships its own logo. It had been carrying the icon that comes with the JetBrains
+  plugin template — the same artwork the default plugin SDK icon uses — which is why the Marketplace
+  review asked for a custom one. The new mark is three plates offset along the diagonal with the
+  front one solid: the versions vfox keeps installed, stacked, with the one a project is using
+  brought to the front, drawn in vfox's own orange over its dark green.
+
+  The two quiet plates carry deliberately different shades. Drawn in one colour they merge and the
+  mark stops reading as three stacked versions, so the palette was tuned by measurement rather than
+  by eye: the front plate is a slightly deeper orange than vfox's brand value, which measures only
+  2.24:1 on white and would sit under the 3:1 a graphic needs, and the dark-theme variant lifts both
+  quiet plates, which would otherwise fall to 1.02:1 against a dark IDE and disappear. No code
+  changed.
+
 ## [1.0.0] - 2026-11-26
 
 First public release. The plugin detects SDKs managed by [vfox](https://vfox.dev) and offers every
@@ -111,6 +128,7 @@ installed version as a selectable SDK candidate in JetBrains IDEs.
   build runs in IntelliJ IDEA, WebStorm, PyCharm, GoLand and DataGrip. On start-up the plugin scans
   vfox in the background.
 
-[Unreleased]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.0-alpha01...v1.0.0
 [1.0.0-alpha01]: https://github.com/dr5hx/vfox-integrator/commits/v1.0.0-alpha01

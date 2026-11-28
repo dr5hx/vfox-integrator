@@ -1,16 +1,18 @@
+<!--
+  Dark-theme variant of pluginIcon.svg: the same three offset plates, with every colour retuned for a
+  dark IDE chrome rather than merely brightened.
+
+  The light file cannot be reused here. Its quiet plates are near-black greens - the back one
+  (#14302D) measures 1.02:1 against a dark ground, so both quiet plates would disappear and the mark
+  would read as a single orange square. They are lifted to #3A5450 and #4E7A74 (1.69:1 and 2.87:1 on
+  the ground: present, receding), while the front plate rises to #FFB84D at 8.03:1 so the "in use"
+  plate stays unmistakably the loudest thing in the mark.
+
+  The shade spread is kept rather than flattened: 2.80:1 from the front plate to the middle one, and
+  1.70:1 between the two quiet plates, which is what keeps three plates reading as three.
+-->
 <svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <!--
-      Dark-theme variant of pluginIcon.svg: the same mark with the gradient lifted in lightness, so it
-      keeps its contrast against the dark IDE chrome without the colours going muddy.
-    -->
-    <path d="M32.0845 7.94025V4H24.0203V7.9896H16.029V4H7.91553V7.94025H4V36H16.0044V32.0045C16.0058 30.9457 16.4274 29.9308 17.1766 29.1826C17.9258 28.4345 18.9412 28.0143 20 28.0143C21.0588 28.0143 22.0743 28.4345 22.8234 29.1826C23.5726 29.9308 23.9942 30.9457 23.9956 32.0045V36H36V7.94025H32.0845Z"
-          fill="url(#paint0_linear_dark)"/>
-    <defs>
-        <linearGradient id="paint0_linear_dark" x1="2.94192" y1="4.89955" x2="37.7772" y2="39.7345"
-                        gradientUnits="userSpaceOnUse">
-            <stop offset="0.15937" stop-color="#5CFF86"/>
-            <stop offset="0.5404" stop-color="#63BEF2"/>
-            <stop offset="0.93739" stop-color="#9A8CFF"/>
-        </linearGradient>
-    </defs>
+    <rect x="12" y="3" width="18" height="18" rx="4.5" fill="#3A5450"/>
+    <rect x="7.5" y="7.5" width="18" height="18" rx="4.5" fill="#4E7A74"/>
+    <rect x="3" y="12" width="18" height="18" rx="4.5" fill="#FFB84D"/>
 </svg>
