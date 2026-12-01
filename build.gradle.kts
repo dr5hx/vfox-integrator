@@ -40,6 +40,10 @@ dependencies {
     }
 }
 
+tasks.verifyPluginSignature {
+    mustRunAfter(tasks.signPlugin)
+}
+
 tasks.test {
     // Forward the sample-project path to the forked test JVM, so the integration test can target a
     // real project on this machine:
