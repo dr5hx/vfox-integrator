@@ -1,7 +1,9 @@
 package com.dr5hx.vfox.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import java.io.IOException
 import org.junit.Test
 import java.io.File
 import kotlin.io.path.createTempDirectory
@@ -82,6 +84,39 @@ class VfoxScannerLayoutTest {
     }
 
     @Test
+    fun `global activation follows user config across use and unuse in a shared install`() = withInstall { install ->
+        install.version(install.cache, "nodejs", "24.21.0")
+        install.version(install.cache, "nodejs", "20.20.2")
+        install.writeConfig()
+        val locator = install.locator()
+        val user = locator.locateUserHome().apply { mkdirs() }
+        val project = install.dir.resolve("project").apply { mkdir() }
+        val selection = "[tools]\nnodejs = '20.20.2'\n"
+        project.resolve(".vfox.toml").writeText(selection)
+        install.home.resolve(".vfox.toml").writeText(selection)
+        val runner = VfoxCommandRunner { args, _ -> if (args == listOf("current")) "nodejs -> 20.20.2" else null }
+        val scanner = VfoxScanner(locator, runner)
+        fun active() = scanner.scan().sdks.single().versions.filter { it.active }.map { it.version }
+
+        assertEquals(emptyList<String>(), active())
+        user.resolve(".tool-versions").writeText("nodejs 20.20.2\n")
+        assertEquals(listOf("20.20.2"), active())
+        val config = user.resolve("vfox.toml")
+        config.writeText("[tools.nodejs]\nversion = '24.21.0'\n")
+        assertEquals(listOf("24.21.0"), active())
+        config.writeText("[tools]\nnodejs = '24'\n")
+        val partial = scanner.scan().sdks.single()
+        assertEquals("24", partial.globalDeclaration)
+        assertEquals(null, partial.active)
+        config.writeText("[tools]\nnodejs = '99'\n")
+        assertEquals("99", scanner.scan().sdks.single().globalDeclaration)
+        config.writeText("[tools]\n")
+        assertEquals(null, scanner.scan().sdks.single().globalDeclaration)
+        assertEquals(emptyList<String>(), active())
+        assertEquals("20.20.2", VfoxProjectResolver(runner).localSelections(project).single().version)
+    }
+
+    @Test
     fun `reads every installed version, newest first`() = withInstall { install ->
         install.version(install.cache, "nodejs", "14.21.3")
         install.version(install.cache, "nodejs", "24.14.0")
@@ -105,6 +140,51 @@ class VfoxScannerLayoutTest {
         val java = install.scan().sdks.first { it.name == "java" }
 
         assertEquals("a version present in both layouts must appear once", 1, java.versions.size)
+    }
+
+    @Test
+    fun `interrupted installs are only included in removal confirmation`() = withInstall { install ->
+        install.writeConfig()
+        val registry = install.storage.resolve("demo")
+        install.version(install.storage, "demo", "1.2")
+        install.version(install.storage, "demo", "2.0")
+        registry.resolve(".v-2.0.installing").writeText("")
+        registry.resolve("v-3.0").mkdir()
+        registry.resolve("v-4.0/demo-other").mkdirs()
+        registry.resolve(".v-1.2.lock").writeText("")
+        val locator = install.locator()
+        assertEquals(listOf("1.2"), install.scan().sdks.single().versions.map { it.version })
+        assertEquals(setOf("1.2"), locator.installedVersionNames(install.home, "demo"))
+        assertEquals(setOf("1.2", "2.0", "3.0", "4.0"), locator.storedVersionNames(install.home, "demo"))
+    }
+
+    @Test
+    fun `native commands use one registry even when direct registry is empty`() = withInstall { install ->
+        install.writeConfig()
+        install.version(install.cache, "demo", "old")
+        val locator = install.locator()
+        assertEquals(setOf("old"), locator.installedVersionNames(install.home, "demo"))
+        val direct = install.storage.resolve("demo")
+        direct.mkdir()
+        assertEquals(emptySet<String>(), locator.storedVersionNames(install.home, "demo"))
+        direct.delete()
+        direct.writeText("not a registry")
+        assertThrows(IOException::class.java) { locator.storedVersionNames(install.home, "demo") }
+    }
+
+    @Test
+    fun `receipt aliases use the named payload and legacy flat homes remain discoverable`() = withInstall { install ->
+        install.writeConfig()
+        val alias = install.storage.resolve("alias/v-1.0")
+        val payload = alias.resolve("demo-1.0").apply { mkdirs() }
+        alias.resolve(".vfox-receipt.json").writeText("""{"sdk":"demo","version":"1.0"}""")
+        val flat = install.storage.resolve("flat/v-2.0")
+        flat.resolve("bin").mkdirs()
+        val scanned = install.scan().sdks.associate { it.name to it.versions.single().home }
+        assertEquals(mapOf("alias" to payload.absolutePath, "flat" to flat.absolutePath), scanned)
+        assertEquals(setOf("1.0"), install.locator().installedVersionNames(install.home, "alias"))
+        payload.delete()
+        assertEquals(emptySet<String>(), install.locator().installedVersionNames(install.home, "alias"))
     }
 
     @Test

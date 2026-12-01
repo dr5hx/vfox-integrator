@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+- Right-click an SDK version to use or clear it for the project or globally, copy its path, or uninstall
+  it. The tree shows a globe for global use and a folder for project use. When both scopes use the
+  same version, the globe and folder share one outline. Select an SDK family to see both versions or install another.
+- Add and remove vfox plugins, download SDK versions, and uninstall individual releases. Removing
+  a plugin shows the affected versions for confirmation.
+- The install dialog offers a JDK distribution selector and shows release notes, bundled tools and LTS
+  status where provided. Plugin choices display the version installed locally or offered by the registry.
+
 ## [1.0.1] - 2026-11-28
 
 ### Fixed

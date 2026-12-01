@@ -18,6 +18,7 @@ dependencies {
         // optional per-product config files simply do not merge.
         intellijIdeaUltimate("2026.2.5")
         testFramework(TestFrameworkType.Platform)
+        zipSigner()
 
         // Bundled plugins used as optional, per-product integrations.
         // They are compile-only: the runtime plugin.xml declares each as an

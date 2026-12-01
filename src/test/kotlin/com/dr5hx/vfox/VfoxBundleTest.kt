@@ -47,8 +47,8 @@ class VfoxBundleTest {
         // lookup ultimately uses. Since Java 9 properties files default to UTF-8, so a Chinese value
         // must come back as Chinese; Latin-1 decoding would turn it into Ã¥-style noise.
         val bundle = ResourceBundle.getBundle("messages.VfoxBundle", Locale.SIMPLIFIED_CHINESE, loader)
-        val value = bundle.getString("toolwindow.column.version")
-        assertEquals("版本", value)
+        val value = bundle.getString("toolwindow.path.install")
+        assertEquals("安装目录", value)
         assertTrue(
             "expected Chinese text, got mojibake: $value",
             value.any { it.code in 0x4E00..0x9FFF },

@@ -7,11 +7,12 @@
     <vendor email="1165372212@qq.com" url="https://github.com/dr5hx">dr5hx</vendor>
 
     <description><![CDATA[
-        Detects SDKs managed by <a href="https://vfox.dev">vfox</a> and offers every installed
-        version as a selectable SDK candidate in JetBrains IDEs, so vfox paths no longer have to be
-        registered by hand.
+        Manage <a href="https://vfox.dev">vfox</a> SDKs from your JetBrains IDE. The vfox tool
+        window shows which versions are active globally and in the current project.
         <ul>
-            <li>Covers every plugin <code>vfox available</code> offers: registers each installed
+            <li>Set or clear either selection, install or uninstall an SDK version, and add or remove
+                vfox plugins. Before a plugin is removed, review the versions that will be removed with it.</li>
+            <li>Offers each installed
                 version as an IDE SDK where the IDE models one (Java, Kotlin, Python, Go, Node.js),
                 wires the build tools (Maven, Gradle), and puts the rest — Rust, Ruby, Deno, Zig,
                 and the other toolchains with no IDE SDK model — onto <code>PATH</code> so their

@@ -69,6 +69,7 @@ class VfoxServiceImpl : VfoxService {
 
     override fun executablePath(): String? = lastExecutable.get()
 
+    @Synchronized
     override fun rescan(): VfoxScan {
         val scan = try {
             buildScanner().scan()

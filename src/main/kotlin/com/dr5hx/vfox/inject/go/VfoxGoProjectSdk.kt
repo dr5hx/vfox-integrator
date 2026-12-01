@@ -3,9 +3,10 @@ package com.dr5hx.vfox.inject.go
 import com.dr5hx.vfox.inject.VfoxPathUtil
 import com.dr5hx.vfox.inject.VfoxProjectInitializer
 import com.dr5hx.vfox.inject.VfoxProjectSdks
+import com.dr5hx.vfox.inject.writeSdkDefault
 import com.dr5hx.vfox.settings.VfoxSettings
 import com.goide.sdk.GoSdkService
-import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
 
@@ -24,7 +25,7 @@ import com.intellij.openapi.project.Project
 class VfoxGoProjectSdk : VfoxProjectInitializer {
 
     override fun apply(project: Project) {
-        if (!VfoxSettings.getInstance().applyProjectSdkDefaults) return
+        if (project.isDisposed || !VfoxSettings.getInstance().applyProjectSdkDefaults) return
         val basePath = project.basePath ?: return
 
         val home = try {
@@ -34,20 +35,19 @@ class VfoxGoProjectSdk : VfoxProjectInitializer {
             return
         } ?: return
 
-        val service = GoSdkService.getInstance(project)
-        // Already right: compared on the real path, because a project link and the GOROOT it points
-        // at are one directory under two names, and rewriting an already-correct project is noise.
-        val current = service.getSdk(null)?.homePath
+        val current = ReadAction.compute<String?, RuntimeException> {
+            if (project.isDisposed) null else GoSdkService.getInstance(project).getSdk(null)?.homePath
+        }
         if (current != null && VfoxPathUtil.sameRealPath(current, home)) return
 
         try {
-            ApplicationManager.getApplication().runWriteAction {
+            project.writeSdkDefault {
                 // setSdkHomePath writes the project-level GOROOT directly, which is what the
                 // Settings → Go → GOROOT field reads; constructing a GoSdk would go through the
                 // same path with more to go wrong.
-                service.setSdkHomePath(home)
+                GoSdkService.getInstance(project).setSdkHomePath(home)
+                thisLogger().info("vfox: set the project's Go SDK to $home")
             }
-            thisLogger().info("vfox: set the project's Go SDK to $home")
         } catch (e: Exception) {
             thisLogger().debug("vfox: could not set the project's Go SDK", e)
         }

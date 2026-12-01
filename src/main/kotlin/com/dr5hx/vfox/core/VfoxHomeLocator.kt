@@ -1,107 +1,127 @@
 package com.dr5hx.vfox.core
 
+import org.yaml.snakeyaml.LoaderOptions
+import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
+import org.yaml.snakeyaml.error.YAMLException
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
-/**
- * Locates the local vfox installation and resolves the directory SDKs are stored in.
- *
- * vfox is installed in many ways — scoop, brew, a manual download, or a custom `VFOX_HOME` — but the
- * home directory itself is always discoverable, so there is no setting for it. Resolution is layered,
- * most explicit first:
- *
- *  1. `VFOX_HOME`, if the IDE environment carries it.
- *  2. The conventional `~/.vfox`, then the legacy `~/.version-fox`.
- *
- * SDK storage can be relocated away from the home via `storage.sdkPath` in `config.yaml`, which is
- * common on Windows where the home lives on `C:` but the SDKs live on another drive.
- */
+/** Resolves the shared installation and the per-user configuration used by vfox. */
 class VfoxHomeLocator(
     private val environment: (String) -> String? = { System.getenv(it) },
     private val userHome: String = System.getProperty("user.home"),
 ) {
+    fun sharedHome(): File = environment("VFOX_HOME")?.takeIf { it.isNotEmpty() }?.let(::File) ?: locateUserHome()
 
-    /** Resolves the vfox home directory, or null when vfox does not appear to be installed. */
-    fun locateHome(): File? {
-        val candidates = buildList {
-            environment("VFOX_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
-            add(File(userHome, ".vfox"))
-            add(File(userHome, ".version-fox"))
-        }
-        return candidates.firstOrNull { it.isDirectory }
-    }
+    fun locateHome(): File? = sharedHome().takeIf { it.isDirectory }
 
-    /**
-     * Resolves the directory that holds per-SDK version folders.
-     *
-     * Reads `storage.sdkPath` from `<home>/config.yaml` when set, otherwise falls back to the
-     * conventional `<home>/sdks`. The result is not required to exist — callers treat a missing
-     * directory as "no SDKs found".
-     */
+    fun locateUserHome(): File = File(userHome, ".version-fox").takeUnless { missing(it) } ?: File(userHome, ".vfox")
+
     fun locateSdkRoot(home: File): File {
-        val configured = readStorageSdkPath(File(home, "config.yaml"))
-        return configured ?: File(home, "sdks")
+        val shared = readStorageSdkPath(home)
+        val user = locateUserHome()
+        val override = if (user != home) readStorageSdkPath(user) else null
+        return override ?: shared ?: File(home, CACHE_DIR)
     }
 
-    /** Resolves the directory holding vfox plugins (one directory per supported SDK). */
     fun locatePluginRoot(home: File): File = File(home, "plugin")
 
-    /**
-     * Directories that may hold [sdk]'s version folders, most likely first.
-     *
-     * vfox does not keep every SDK in one place. Most live under a shared `cache` directory
-     * (`<storage>/cache/nodejs/v-24.14.0/`), while some plugins install straight into the storage
-     * root (`<storage>/golang/v-1.27.1/`). Both shapes are tried, so a scanner does not have to know
-     * which SDKs take which shape.
-     *
-     * @param storageRoot the SDK storage root, i.e. `storage.sdkPath` from `config.yaml`.
-     */
     fun sdkRootCandidates(storageRoot: File, sdk: String): List<File> = listOf(
-        File(File(storageRoot, CACHE_DIR), sdk),
-        File(storageRoot, sdk),
+        File(storageRoot, sdk.lowercase()),
+        File(File(storageRoot, CACHE_DIR), sdk.lowercase()),
     )
 
-    private fun readStorageSdkPath(configFile: File): File? {
-        if (!configFile.isFile) return null
-        val text = runCatching { configFile.readText() }.getOrNull() ?: return null
-        return parseStorageSdkPath(text)?.let { File(it) }
+    /** Native commands select a single registry per SDK. Even an empty direct registry wins. */
+    private fun registryEntries(home: File, sdk: String): List<File> {
+        require(sdk.isNotEmpty() && sdk != "." && sdk != ".." && sdk.none { it in "/\\:" })
+        val storage = locateSdkRoot(home)
+        if (!storage.isAbsolute) throw IOException("Cannot resolve relative SDK storage for a vfox command: $storage")
+        for (registry in sdkRootCandidates(storage, sdk)) {
+            if (missing(registry)) continue
+            return Files.newDirectoryStream(registry.toPath()).use { stream ->
+                stream.map { it.toFile() }.filter { it.name.startsWith("v-") }.onEach {
+                    if (it.name == "v-") throw IOException("Missing version name in $it")
+                }
+            }
+        }
+        return emptyList()
+    }
+
+    /** Includes interrupted and incomplete entries removed by the native plugin removal cascade. */
+    fun storedVersionNames(home: File, sdk: String): Set<String> =
+        registryEntries(home, sdk).mapTo(linkedSetOf()) { it.name.removePrefix("v-") }
+
+    fun installedVersionNames(home: File, sdk: String, lookupPluginName: () -> String? = { null }): Set<String> {
+        val metadataName = lazy(LazyThreadSafetyMode.NONE) { lookupPluginName()?.takeIf(VfoxManagement::isSdkName) }
+        return registryEntries(home, sdk).filter { runtimeHome(it, sdk.lowercase(), metadataName = metadataName) != null }
+            .mapTo(linkedSetOf()) { it.name.removePrefix("v-") }
+    }
+
+    internal fun runtimeHome(entry: File, sdk: String, historicalScan: Boolean = false, metadataName: Lazy<String?>? = null): File? {
+        val version = entry.name.removePrefix("v-")
+        if (version.isEmpty() || !entry.isDirectory) return null
+        val pending = entry.resolveSibling(".${entry.name}.installing").toPath()
+        if (!Files.notExists(pending, NOFOLLOW_LINKS)) return null
+        return findPayload(entry, sdk, version, historicalScan, metadataName)?.takeIf { Files.notExists(pending, NOFOLLOW_LINKS) }
+    }
+
+    private fun findPayload(entry: File, sdk: String, version: String, historicalScan: Boolean, metadataName: Lazy<String?>?): File? {
+        val payload = entry.resolve("$sdk-$version")
+        if (payload.isDirectory) return payload
+        // An aliased plugin records its metadata name in the installation receipt.
+        val receipt = entry.resolve(".vfox-receipt.json")
+        if (receipt.isFile) {
+            val name = runCatching { Json.stringAt(Json.parseObject(receipt.readText()), "sdk") }.getOrNull()
+            if (!name.isNullOrEmpty() && name.none { it in "/\\:" }) {
+                return entry.resolve("$name-$version").takeIf { it.isDirectory }
+            }
+        }
+        if (!historicalScan) {
+            // Old alias installs predate receipts. The native plugin name distinguishes its runtime from additions.
+            val name = metadataName?.value ?: return null
+            return entry.resolve("$name-$version").takeIf { it.isDirectory }
+        }
+        // Receiptless aliased installations still have a version-suffixed payload. Only use this
+        // heuristic for IDE discovery, where vfox info can refine the resulting home.
+        val nested = entry.listFiles()?.singleOrNull { it.isDirectory && it.name.endsWith("-$version") }
+        if (nested != null) return nested
+        // Older flat installs expose their executables directly in the version home or its bin directory.
+        return entry.takeIf { it.resolve("bin").isDirectory || it.resolve(sdk).isFile || it.resolve("$sdk.exe").isFile }
+    }
+
+    private fun readStorageSdkPath(home: File): File? {
+        val config = home.resolve("config.yaml")
+        if (missing(config)) return null
+        return try {
+            parseStorageSdkPath(Files.readString(config.toPath()))?.let(::File)
+        } catch (failure: YAMLException) {
+            throw IOException("Cannot parse $config", failure)
+        }
+    }
+
+    // Windows can report a missing child even when its parent is a file or a dangling link.
+    private fun missing(file: File): Boolean {
+        if (!Files.notExists(file.toPath(), NOFOLLOW_LINKS)) return false
+        val parent = file.absoluteFile.parentFile ?: return true
+        if (!parent.isDirectory && !missing(parent)) throw IOException("Cannot access directory $parent")
+        return true
     }
 
     companion object {
-        /** The subdirectory most SDKs are installed under, inside the storage root. */
         const val CACHE_DIR = "cache"
 
-        /**
-         * Extracts `storage.sdkPath` from vfox's `config.yaml`.
-         *
-         * Only the `storage:` mapping is inspected, so a same-named key elsewhere in the file is
-         * not mistaken for the storage path. Quoting is stripped when present.
-         */
         fun parseStorageSdkPath(yaml: String): String? {
-            var inStorage = false
-            var storageIndent = -1
-            for (raw in yaml.lineSequence()) {
-                val line = raw.substringBefore('#')
-                if (line.isBlank()) continue
-                val indent = line.indexOfFirst { !it.isWhitespace() }
-                val content = line.trim()
-
-                if (!inStorage) {
-                    if (content.startsWith("storage:")) {
-                        inStorage = true
-                        storageIndent = indent
-                    }
-                    continue
-                }
-
-                // A line at or left of `storage:`'s own indentation ends the block.
-                if (indent <= storageIndent) break
-
-                if (content.startsWith("sdkPath:")) {
-                    val value = content.removePrefix("sdkPath:").trim().trim('"', '\'')
-                    if (value.isNotEmpty()) return value
-                }
-            }
-            return null
+            val options = LoaderOptions().apply { isAllowDuplicateKeys = false }
+            val document = Yaml(SafeConstructor(options)).load<Any?>(yaml) ?: return null
+            if (document !is Map<*, *>) throw IOException("Expected a vfox config mapping")
+            val storage = document["storage"] ?: return null
+            if (storage !is Map<*, *>) throw IOException("Expected a storage mapping")
+            val value = storage["sdkPath"] ?: return null
+            if (value !is String) throw IOException("Expected a storage.sdkPath string")
+            return value.takeIf { it.isNotEmpty() }
         }
     }
 }

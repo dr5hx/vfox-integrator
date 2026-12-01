@@ -177,7 +177,7 @@ object VfoxSdkCatalog {
         .map { it.plugin }
 
     /**
-     * A short label for [support], for the tool window's per-row "Support" column.
+     * A short label for [support] in the selected version's details.
      *
      * Taken from the bundle rather than hardcoded so the column follows the IDE's language.
      */

@@ -8,7 +8,7 @@ import java.io.File
 /**
  * Determines which SDK versions a *project* asks for.
  *
- * The project's own version files are the authority: `.vfox.toml`, `.tool-versions`, and the legacy
+ * The project's own version files are the authority: `.vfox.toml`, `vfox.toml`, `.tool-versions`, and the legacy
  * files vfox is configured to honour (`.node-version`, `.nvmrc`, `.sdkmanrc`), read from the project
  * directory upwards. The `vfox` CLI is consulted only when those files declare nothing, because the
  * CLI reports *inherited global* versions too — a project with a Go-only `.vfox.toml` would
@@ -62,14 +62,19 @@ class VfoxProjectResolver(
      */
     fun resolve(basePath: String, installed: List<VfoxSdkVersion> = emptyList()): List<Requirement> {
         val declared = fromFiles(basePath)
-        val requirements = when {
-            declared.isNotEmpty() -> declared
-            // Files declare nothing, so fall back to the CLI — which additionally reports the
-            // global versions vfox would inherit here. Only when even that yields nothing (the CLI
-            // is unavailable, say) do the project's own junctions stand in, so a project that only
-            // ever ran `vfox use` is still recognised.
-            else -> fromCli(basePath).orEmpty().ifEmpty { requirementsFromJunctions(File(basePath)) }
+        val requirements = declared?.takeIf { it.isNotEmpty() } ?: fromCli(basePath).orEmpty().ifEmpty {
+            declared ?: requirementsFromJunctions(File(basePath))
         }
+        return applyInstalled(requirements, installed)
+    }
+
+    /** Project badges describe an explicit version file or project link. The CLI also lists inherited globals. */
+    internal fun projectSelections(
+        basePath: String,
+        installed: List<VfoxSdkVersion>,
+        projectLinks: List<VfoxSdkVersion>,
+    ): List<Requirement> {
+        val requirements = fromFiles(basePath) ?: projectLinks.map { Requirement(it.sdk, it.version) }
         return applyInstalled(requirements, installed)
     }
 
@@ -98,46 +103,34 @@ class VfoxProjectResolver(
         }
     }
 
-    /** Parses `vfox current` output of the form `nodejs -> 24.14.0` (ignoring `N/A`). */
-    internal fun parseCurrent(output: String): Map<String, String> {
-        val result = HashMap<String, String>()
-        for (line in output.lineSequence()) {
-            val parts = line.split("->").map { it.trim() }
-            if (parts.size != 2) continue
-            val (name, version) = parts
-            if (name.isNotEmpty() && version.isNotEmpty() && version != "N/A") {
-                result[name] = version
-            }
-        }
-        return result
-    }
-
-    /**
-     * Parses version files directly.
-     *
-     * Only the nearest scope is read per SDK, mirroring vfox's own precedence: `.vfox.toml` first,
-     * then `.tool-versions`, then the legacy files. The search walks up from [basePath] so a version
-     * file in a parent directory applies, as it does for vfox.
-     */
-    private fun fromFiles(basePath: String): List<Requirement> {
+    /** Nearest applicable declarations. Null permits link fallback, an explicit empty scope does not. */
+    private fun fromFiles(basePath: String): List<Requirement>? {
         var dir: File? = File(basePath).absoluteFile
+        var sawConfig = false
         while (dir != null) {
-            val found = parseDirectory(dir)
-            if (found.isNotEmpty()) return found
+            val local = readScopedConfig(dir)
+            if (local != null) {
+                sawConfig = true
+                if (local.isNotEmpty()) return local
+            }
+            val hints = legacyRequirements(dir)
+            if (hints.isNotEmpty()) return hints
             dir = dir.parentFile
         }
-        return emptyList()
+        return if (sawConfig) emptyList() else null
     }
 
-    private fun parseDirectory(dir: File): List<Requirement> {
-        File(dir, ".vfox.toml").takeIf { it.isFile }?.let { file ->
-            val req = parseToml(runCatching { file.readText() }.getOrNull().orEmpty())
-            if (req.isNotEmpty()) return req
-        }
-        File(dir, ".tool-versions").takeIf { it.isFile }?.let { file ->
-            val req = parseToolVersions(runCatching { file.readText() }.getOrNull().orEmpty())
-            if (req.isNotEmpty()) return req
-        }
+    /** Persisted selections that `vfox use` and `unuse` can change in this exact directory. */
+    internal fun localSelections(directory: File): List<Requirement> = readScopedConfig(directory).orEmpty()
+
+    private fun readScopedConfig(directory: File): List<Requirement>? {
+        val file = listOf(".vfox.toml", "vfox.toml", ".tool-versions").map { File(directory, it) }
+            .firstOrNull { it.isFile } ?: return null
+        val text = runCatching { file.readText() }.getOrNull() ?: return emptyList()
+        return if (file.name == ".tool-versions") parseToolVersions(text) else parseToml(text)
+    }
+
+    private fun legacyRequirements(dir: File): List<Requirement> {
         val requirements = ArrayList<Requirement>()
         File(dir, ".node-version").takeIf { it.isFile }?.let { file ->
             runCatching { file.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
@@ -163,20 +156,26 @@ class VfoxProjectResolver(
     /** Reads the `[tools]` table of a `.vfox.toml` file, e.g. `nodejs = "24.14.0"`. */
     internal fun parseToml(text: String): List<Requirement> {
         val result = ArrayList<Requirement>()
-        var inTools = false
+        var section: MatchResult? = null
         for (raw in text.lineSequence()) {
-            val line = raw.substringBefore('#').trim()
-            if (line.isEmpty()) continue
+            val line = raw.trim()
             if (line.startsWith('[')) {
-                inTools = line == "[tools]"
+                section = toolsHeader.matchEntire(line)
                 continue
             }
-            if (!inTools) continue
-            val eq = line.indexOf('=')
-            if (eq <= 0) continue
-            val key = line.substring(0, eq).trim().trim('"', '\'')
-            val value = line.substring(eq + 1).trim().trim('"', '\'')
-            if (key.isNotEmpty() && value.isNotEmpty()) result += Requirement(key, value)
+            val table = section ?: continue
+            val assignment = toolAssignment.matchEntire(line) ?: continue
+            val key = assignment.groupValues[1].trim('"', '\'')
+            val value = assignment.groupValues[2]
+            val nestedSdk = table.groups[1]?.value?.trim('"', '\'')
+            if (nestedSdk != null && key != "version") continue
+            val version = if (nestedSdk == null && value.startsWith('{')) {
+                inlineField.findAll(value.substring(1)).firstOrNull { it.groupValues[1].trim('"', '\'') == "version" }
+                    ?.groupValues?.get(2)
+            } else {
+                versionString.matchEntire(value)?.groupValues?.get(1)
+            }?.trim('"', '\'')
+            if (!version.isNullOrBlank()) result += Requirement(nestedSdk ?: key, version)
         }
         return result
     }
@@ -333,6 +332,12 @@ class VfoxProjectResolver(
         raw.trim().removePrefix("v").substringAfterLast('/')
 
     companion object {
+        private const val STRING = """(?:"(?:\\.|[^"\\])*"|'[^']*')"""
+        private const val KEY = "(?:$STRING|[A-Za-z0-9_-]+)"
+        private val toolsHeader = Regex("""\[\s*tools(?:\s*\.\s*($KEY))?\s*]\s*(?:#.*)?""")
+        private val toolAssignment = Regex("""($KEY)\s*=\s*(.+)""")
+        private val versionString = Regex("""($STRING)\s*(?:#.*)?""")
+        private val inlineField = Regex("""\G\s*($KEY)\s*=\s*($STRING|[^,}\s]+)\s*[,}]""")
         /**
          * Binds a declared version to one that is installed, or null when none is close enough.
          *

@@ -40,14 +40,14 @@ class VfoxStartupActivity : ProjectActivity {
                 thisLogger().info("vfox: nothing to register ($it)")
                 VfoxNotifier.reportScan(scan, project = project)
             }
-            runProjectInitializers(project)
+            refreshIntegrations(project)
             return
         }
 
         val offered = SdkInjectors.registrablePlugins()
         if (settings.allRegistrationsDisabled(offered)) {
             thisLogger().debug("vfox: all SDK registrations disabled; scanned but registering nothing")
-            runProjectInitializers(project)
+            refreshIntegrations(project)
             return
         }
 
@@ -61,21 +61,21 @@ class VfoxStartupActivity : ProjectActivity {
                 "${counts[InjectResult.ALREADY_PRESENT] ?: 0} already present"
         )
         VfoxNotifier.reportScan(scan, registered = counts, project = project)
-        runProjectInitializers(project)
+        refreshIntegrations(project)
     }
 
-    /**
-     * Runs each contributed [VfoxProjectInitializer], isolating its failures.
-     *
-     * One initializer failing must not stop the others, and none may break start-up: they touch
-     * bundled-plugin internals with no compatibility guarantee, so a failure is logged and skipped.
-     */
-    private fun runProjectInitializers(project: Project) {
-        for (initializer in VfoxProjectInitializer.all()) {
-            try {
-                initializer.apply(project)
-            } catch (e: Exception) {
-                thisLogger().debug("vfox: project initializer ${initializer.javaClass.name} failed", e)
+    companion object {
+        /** Apply the enabled project defaults after a rescan and any opted-in SDK registration.
+         * Call from IO without a read action. The initializers perform IDE writes on the EDT.
+         */
+        fun refreshIntegrations(project: Project) {
+            if (project.isDisposed || !VfoxSettings.getInstance().applyProjectSdkDefaults) return
+            for (initializer in VfoxProjectInitializer.all()) {
+                try {
+                    initializer.apply(project)
+                } catch (e: Exception) {
+                    thisLogger().debug("vfox: project initializer ${initializer.javaClass.name} failed", e)
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.dr5hx.vfox.buildtools
 
 import com.dr5hx.vfox.core.VfoxService
+import com.dr5hx.vfox.model.VfoxScope
 import com.dr5hx.vfox.model.VfoxSdkVersion
 import java.io.File
 
@@ -33,32 +34,33 @@ object VfoxEnvironment {
      *
      * @param required the versions the project asks for, as `sdk to version`.
      * @param allVersions every version from the last scan, used to look up details.
-     * @param includeActiveWhenEmpty when nothing is required, fall back to each SDK's active
-     *   version — which is what a plain `vfox env` yields in a directory without version files.
+     * @param includeActiveWhenEmpty include globally active versions for SDKs absent from [required].
      */
     fun resolve(
         required: List<Pair<String, String>>,
         allVersions: List<VfoxSdkVersion>,
         includeActiveWhenEmpty: Boolean,
     ): Env {
-        val selected = if (required.isNotEmpty()) {
-            required.mapNotNull { (sdk, version) ->
-                allVersions.firstOrNull { it.sdk == sdk && it.version == version }
-            }
-        } else if (includeActiveWhenEmpty) {
-            allVersions.filter { it.active }
+        val explicit = required.mapNotNull { (sdk, version) ->
+            allVersions.firstOrNull { it.sdk == sdk && it.version == version }
+        }
+        val fallback = if (includeActiveWhenEmpty) {
+            val requiredSdks = required.mapTo(HashSet()) { it.first }
+            allVersions.filter { it.active && it.scope == VfoxScope.GLOBAL && it.sdk !in requiredSdks }
         } else {
             emptyList()
         }
 
         val pathEntries = LinkedHashSet<String>()
-        val variables = LinkedHashMap<String, String>()
-        for (version in selected) {
+        for (version in explicit + fallback) {
             // Prefer what vfox reported; fall back to the conventional layout only when the CLI
             // could not enrich the version, so an un-enriched scan still produces a usable PATH.
             val entries = version.paths.ifEmpty { listOfNotNull(defaultPathEntry(version)) }
             pathEntries += entries
-            variables.putAll(version.variables)
+        }
+        val variables = buildMap {
+            fallback.forEach { putAll(it.variables) }
+            explicit.forEach { putAll(it.variables) }
         }
         return Env(pathEntries.toList(), variables)
     }

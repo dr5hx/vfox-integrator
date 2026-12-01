@@ -30,7 +30,7 @@ data class VfoxSdkVersion(
     val paths: List<String> = emptyList(),
     /** Environment variables vfox sets for this version, e.g. `JAVA_HOME`, `GOROOT`. */
     val variables: Map<String, String> = emptyMap(),
-    /** Whether this is the version vfox currently activates. */
+    /** Whether the per-user global vfox configuration activates this installed version. */
     val active: Boolean = false,
     /** Whether [home] is the machine-wide store or a project's `.vfox/sdks` link. */
     val scope: VfoxScope = VfoxScope.GLOBAL,
@@ -73,12 +73,16 @@ data class VfoxSdkVersion(
 }
 
 /** A vfox-managed SDK and every version of it installed on this machine. */
-data class VfoxSdk(
+data class VfoxSdk @JvmOverloads constructor(
     val name: String,
     val versions: List<VfoxSdkVersion>,
+    /** The literal global declaration, including a prefix or a release which is no longer installed. */
+    val globalDeclaration: String? = versions.firstOrNull { it.active }?.version,
 ) {
     val active: VfoxSdkVersion? get() = versions.firstOrNull { it.active }
 }
+
+enum class VfoxScanIssue { HOME_NOT_FOUND, EMPTY_STORAGE }
 
 /** Complete result of scanning the local vfox installation. */
 data class VfoxScan(
@@ -86,7 +90,15 @@ data class VfoxScan(
     val sdkRoot: String? = null,
     val sdks: List<VfoxSdk> = emptyList(),
     val error: String? = null,
+    val issue: VfoxScanIssue?,
 ) {
+    constructor(
+        home: String? = null,
+        sdkRoot: String? = null,
+        sdks: List<VfoxSdk> = emptyList(),
+        error: String? = null,
+    ) : this(home, sdkRoot, sdks, error, null)
+
     val isEmpty: Boolean get() = sdks.isEmpty()
 
     fun allVersions(): List<VfoxSdkVersion> = sdks.flatMap { it.versions }

@@ -43,6 +43,53 @@ class VfoxProjectResolverTest {
     }
 
     @Test
+    fun `reads versions in inline and nested tool tables without treating attributes as SDKs`() {
+        val config = """
+            [tools]
+            java = { vendor = "acme,#1", version = '21' }
+            [tools."nodejs"] # nested tool
+            version = '24.21.0'
+            arch = 'amd64'
+            [tools.nodejs.extra]
+            version = 'wrong'
+        """.trimIndent()
+        assertEquals(listOf(
+            VfoxProjectResolver.Requirement("java", "21"),
+            VfoxProjectResolver.Requirement("nodejs", "24.21.0"),
+        ), resolver.parseToml(config))
+    }
+
+    @Test
+    fun `direct selections exclude inherited and legacy hints and use the first existing file`() {
+        val root = createTempDirectory("vfox-direct").toFile()
+        try {
+            val project = root.resolve("project").apply { mkdir() }
+            val disk = VfoxProjectResolver { _, _ -> error("direct reads must not invoke vfox") }
+            fun direct() = disk.localSelections(project).map { it.version }
+            fun badges() = disk.projectSelections(project.path, emptyList(), listOf(VfoxSdkVersion("java", "11")))
+                .map { it.version }
+            val parent = root.resolve(".vfox.toml").apply { writeText("[tools]\njava = '17'") }
+            assertEquals(emptyList<String>(), direct())
+            assertEquals(listOf("17"), badges())
+            val legacy = project.resolve(".nvmrc").apply { writeText("v20") }
+            assertEquals(emptyList<String>(), direct())
+            assertEquals(listOf("20"), badges())
+            project.resolve(".tool-versions").writeText("java 11")
+            assertEquals(listOf("11"), direct())
+            project.resolve("vfox.toml").writeText("[tools]\njava = '21'")
+            assertEquals(listOf("21"), direct())
+            project.resolve(".vfox.toml").writeText("[tools]\n")
+            assertEquals(emptyList<String>(), direct())
+            legacy.delete()
+            assertEquals(listOf("17"), badges())
+            parent.delete()
+            assertEquals(emptyList<String>(), badges())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `parses tool-versions file`() {
         val text = """
             nodejs 20.20.2
@@ -59,14 +106,16 @@ class VfoxProjectResolverTest {
 
     @Test
     fun `parses current output ignoring N-A`() {
+        val escape = '\u001B'
         val output = """
             bun -> N/A
+            java -> ${escape}[31mN/A${escape}[0m
             golang -> 1.27.1
-            nodejs -> 24.14.0
+            ${escape}[1;32mnodejs${escape}[0m -> ${escape}[92m24.14.0${escape}[0m
         """.trimIndent()
         assertEquals(
             mapOf("golang" to "1.27.1", "nodejs" to "24.14.0"),
-            resolver.parseCurrent(output),
+            parseCurrent(output),
         )
     }
 
@@ -172,10 +221,11 @@ class VfoxProjectResolverTest {
     fun `falls back to the CLI only when the files declare nothing`() {
         val dir = createTempDirectory("vfox-cli").toFile()
         try {
-            val cliRunner = VfoxCommandRunner { args, _ ->
+            val cliRunner = VfoxCommandRunner { args, cwd ->
+                assertEquals(dir.absolutePath, cwd)
                 when {
                     args.first() == "env" -> ENV_JSON_NODEJS_ONLY
-                    args.first() == "current" -> "nodejs -> 24.14.0"
+                    args.first() == "current" -> "nodejs -> \u001B[92m24.14.0\u001B[0m"
                     else -> null
                 }
             }
@@ -183,6 +233,23 @@ class VfoxProjectResolverTest {
                 listOf(VfoxProjectResolver.Requirement("nodejs", "24.14.0")),
                 VfoxProjectResolver(runner = cliRunner).resolve(dir.absolutePath),
             )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `project badges only use version files and project links`() {
+        val dir = createTempDirectory("vfox-project-selection").toFile()
+        try {
+            val fromDisk = VfoxProjectResolver { _, _ -> error("Project badges must not use inherited CLI selections") }
+            val linked = VfoxSdkVersion("nodejs", "18.20.8", scope = VfoxScope.PROJECT)
+            val java = VfoxSdkVersion("java", "21.0.2")
+            val installed = listOf(linked, java)
+            assertEquals(emptyList<VfoxProjectResolver.Requirement>(), fromDisk.projectSelections(dir.path, installed, emptyList()))
+            assertEquals("18.20.8", fromDisk.projectSelections(dir.path, installed, listOf(linked)).single().effectiveVersion)
+            File(dir, ".vfox.toml").writeText("[tools]\njava = \"21\"\n")
+            assertEquals("21.0.2", fromDisk.projectSelections(dir.path, installed, listOf(linked)).single().effectiveVersion)
         } finally {
             dir.deleteRecursively()
         }
@@ -267,6 +334,7 @@ class VfoxProjectResolverTest {
             val javaHome = File(storage, "cache/java/v-11.0.16+8-librca/java-11.0.16+8-librca").apply { mkdirs() }
             link(File(dir, ".vfox/sdks/java"), javaHome)
 
+            assertEquals(emptyList<VfoxProjectResolver.Requirement>(), resolver.localSelections(dir))
             val junctions = resolver.readSdkJunctions(dir)
             assertEquals("11.0.16+8-librca", junctions["java"])
         } finally {

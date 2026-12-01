@@ -83,10 +83,7 @@ class VfoxScannerIntegrationTest {
     fun `finds every sdk that vfox reports installed`() {
         val scan = requireScan() ?: return
 
-        // The regression guard for the layout bug that surfaced only golang: most SDKs live under
-        // `<storage>/cache/<sdk>/` while golang sits at `<storage>/<sdk>/`, so a scanner assuming a
-        // single root finds one SDK and silently loses the rest. `vfox list` is the authority on
-        // what should be visible, and comparing against it keeps this test honest as SDKs come and go.
+        // Cross-check both storage layouts against the SDKs with installed versions in `vfox list`.
         val listed = runCatching { VfoxCliRunner().run(listOf("list"), workingDirectory = null) }.getOrNull()
         if (listed == null) {
             println("[integration] vfox list unavailable; falling back to a multi-SDK sanity check")
@@ -98,6 +95,7 @@ class VfoxScannerIntegrationTest {
         }
 
         val expected = parseListSdkNames(listed)
+        assertTrue("expected installed versions in `vfox list` output: $listed", expected.isNotEmpty())
         val found = scan.sdks.map { it.name }.toSet()
         println("[integration] vfox list SDKs=$expected, scanned=$found")
         for (sdk in expected) {
@@ -105,24 +103,20 @@ class VfoxScannerIntegrationTest {
         }
     }
 
-    /**
-     * Names of the SDKs `vfox list` reports, from its tree output.
-     *
-     * The output draws a tree (`├─┬java`, `│ └──21.0.2`) and the box characters vary by terminal, so
-     * only the ASCII skeleton is used: a version line contains `─` followed by a digit, and every
-     * other non-blank, non-header line is an SDK name.
-     */
+    /** Reads SDK names that have version rows in the tree printed by `vfox list`. */
     private fun parseListSdkNames(output: String): Set<String> {
         val names = LinkedHashSet<String>()
-        for (raw in output.lineSequence()) {
-            val line = raw.trim()
-            if (line.isEmpty()) continue
-            if (line.startsWith("All installed")) continue
-            val afterBranches = line.trimStart('│', ' ', '├', '└', '─', '┬')
-            if (afterBranches.isEmpty()) continue
-            // A version looks like "1.27.1" / "21.0.2+14-librca"; an SDK name never starts with one.
-            if (afterBranches.first().isDigit()) continue
-            names += afterBranches
+        val ansiColor = Regex("\u001B\\[[0-9;]*m")
+        var sdk: String? = null
+        for (line in output.replace(ansiColor, "").lineSequence()) {
+            val labelStart = line.indexOfFirst { it.isLetterOrDigit() }
+            if (labelStart <= 0) continue // Header or empty line.
+            // Only a version row has a space in its tree prefix, even when box glyphs are garbled.
+            if (' ' in line.take(labelStart)) {
+                sdk?.let(names::add)
+            } else {
+                sdk = line.substring(labelStart).trimEnd()
+            }
         }
         return names
     }

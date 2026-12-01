@@ -3,12 +3,13 @@ package com.dr5hx.vfox.inject.node
 import com.dr5hx.vfox.inject.VfoxPathUtil
 import com.dr5hx.vfox.inject.VfoxProjectInitializer
 import com.dr5hx.vfox.inject.VfoxProjectSdks
+import com.dr5hx.vfox.inject.writeSdkDefault
 import com.dr5hx.vfox.settings.VfoxSettings
 import com.intellij.javascript.nodejs.interpreter.NodeJsInterpreterManager
 import com.intellij.javascript.nodejs.interpreter.NodeJsInterpreterRef
 import com.intellij.javascript.nodejs.interpreter.local.NodeJsLocalInterpreter
 import com.intellij.javascript.nodejs.interpreter.local.NodeJsLocalInterpreterManager
-import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
 import java.io.File
@@ -35,7 +36,7 @@ import java.io.File
 class VfoxNodeProjectInterpreter : VfoxProjectInitializer {
 
     override fun apply(project: Project) {
-        if (!VfoxSettings.getInstance().applyProjectSdkDefaults) return
+        if (project.isDisposed || !VfoxSettings.getInstance().applyProjectSdkDefaults) return
         val basePath = project.basePath ?: return
 
         val home = try {
@@ -53,21 +54,19 @@ class VfoxNodeProjectInterpreter : VfoxProjectInitializer {
         }
 
         try {
-            // One write action covers the lookup, the comparison and the write: resolving a ref
-            // reads the interpreter list, and setting it writes the project's configuration, so
-            // keeping them together avoids a torn read between the two.
-            ApplicationManager.getApplication().runWriteAction {
+            val registered = registeredInterpreter(binary) ?: return
+            val (current, resolvedPath) = ReadAction.compute<Pair<NodeJsInterpreterRef, String?>?, RuntimeException> {
+                if (project.isDisposed) return@compute null
+                val ref = NodeJsInterpreterManager.getInstance(project).interpreterRef
+                val interpreter = runCatching { ref.resolve(project) }.getOrNull() as? NodeJsLocalInterpreter
+                ref to interpreter?.interpreterSystemDependentPath
+            } ?: return
+            if (VfoxPathUtil.sameRealPath(resolvedPath, registered.interpreterSystemDependentPath)) return
+
+            project.writeSdkDefault {
                 val manager = NodeJsInterpreterManager.getInstance(project)
-                // Point at the interpreter as the IDE actually holds it — the settings file records
-                // a reference by path, and the registered path may be the link or the store
-                // directory, depending on which was added first. Both name the same executable.
-                val registered = registeredInterpreter(binary) ?: run {
-                    thisLogger().debug(
-                        "vfox: $binary is not registered as a Node.js interpreter; not setting the project default"
-                    )
-                    return@runWriteAction
-                }
-                if (resolvesToSameFile(manager, project, registered)) return@runWriteAction
+                if (manager.interpreterRef != current) return@writeSdkDefault
+                if (registered !in NodeJsLocalInterpreterManager.getInstance().interpreters) return@writeSdkDefault
 
                 manager.setInterpreterRef(NodeJsInterpreterRef.create(registered))
                 thisLogger().info(
@@ -87,27 +86,12 @@ class VfoxNodeProjectInterpreter : VfoxProjectInitializer {
      * rather than a freshly built one, so the reference written to the project matches a path the
      * IDE can actually resolve.
      */
-    private fun registeredInterpreter(binary: File): NodeJsLocalInterpreter? =
-        NodeJsLocalInterpreterManager.getInstance().interpreters
-            .firstOrNull { interpreter ->
-                VfoxPathUtil.sameRealPath(interpreter.interpreterSystemDependentPath, binary.absolutePath)
-            }
-
-    /**
-     * Whether the project's interpreter already resolves to the same real file as [wanted].
-     *
-     * Compared on the real path, because a project link and the store directory it points at are the
-     * same `node.exe` under two names: without this, a project already on the right Node would have
-     * its configuration rewritten on every start-up.
-     */
-    private fun resolvesToSameFile(
-        manager: NodeJsInterpreterManager,
-        project: Project,
-        wanted: NodeJsLocalInterpreter,
-    ): Boolean {
-        val current = runCatching { manager.interpreterRef.resolve(project) }.getOrNull()
-        val currentPath = (current as? NodeJsLocalInterpreter)?.interpreterSystemDependentPath ?: return false
-        return VfoxPathUtil.sameRealPath(currentPath, wanted.interpreterSystemDependentPath)
+    private fun registeredInterpreter(binary: File): NodeJsLocalInterpreter? {
+        val interpreters = ReadAction.compute<List<NodeJsLocalInterpreter>, RuntimeException> {
+            NodeJsLocalInterpreterManager.getInstance().interpreters.toList()
+        }
+        val target = VfoxPathUtil.canonical(binary.absolutePath)
+        return interpreters.firstOrNull { VfoxPathUtil.canonical(it.interpreterSystemDependentPath) == target }
     }
 
     private companion object {

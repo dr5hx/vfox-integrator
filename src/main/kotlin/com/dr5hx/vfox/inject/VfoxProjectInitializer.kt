@@ -1,5 +1,7 @@
 package com.dr5hx.vfox.inject
 
+import com.dr5hx.vfox.settings.VfoxSettings
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.project.Project
 
@@ -30,5 +32,15 @@ interface VfoxProjectInitializer {
 
         /** Every initializer contributed by the product's merged config files. */
         fun all(): List<VfoxProjectInitializer> = EP_NAME.extensionList.filterNotNull()
+    }
+}
+
+/** Commit a prepared default while the project is still open and the user still opts in. */
+internal fun Project.writeSdkDefault(update: () -> Unit) {
+    val application = ApplicationManager.getApplication()
+    application.invokeAndWait {
+        application.runWriteAction {
+            if (!isDisposed && VfoxSettings.getInstance().applyProjectSdkDefaults) update()
+        }
     }
 }

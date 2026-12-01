@@ -3,6 +3,8 @@ package com.dr5hx.vfox.inject
 import com.dr5hx.vfox.core.VfoxProjectResolver
 import com.dr5hx.vfox.core.VfoxService
 import com.dr5hx.vfox.model.VfoxSdkVersion
+import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.projectRoots.ProjectJdkTable
 import com.intellij.openapi.projectRoots.Sdk
 
 /**
@@ -14,8 +16,7 @@ import com.intellij.openapi.projectRoots.Sdk
  * Node interpreter). Keeping the resolution here means the integrations cannot disagree about which
  * version a project asks for.
  *
- * A project's own `.vfox/sdks/<sdk>` link wins over a version file, because it is the selection vfox
- * actually made for this project.
+ * A matching `.vfox/sdks/<sdk>` link preserves the project-local path used by the IDE.
  */
 object VfoxProjectSdks {
 
@@ -33,16 +34,16 @@ object VfoxProjectSdks {
     /**
      * The home path for [sdk] as the project declares it, or null when it declares none.
      *
-     * The project's own `.vfox/sdks/<sdk>` link is preferred — it is what vfox created for this
-     * project, and what the IDE's own configuration records. Otherwise the version a file declares
-     * is bound to the installed release, so a declaration like `java = "11"` finds `11.0.16+8-librca`.
+     * A version file selects the effective installed release. With no declarations the project's
+     * `.vfox/sdks` links supply the selections. In either case prefer a matching link as the home.
      */
     fun declaredHome(basePath: String, sdk: String, installed: List<VfoxSdkVersion>): String? {
         val resolver = VfoxProjectResolver()
-        resolver.projectCandidates(basePath, installed).firstOrNull { it.sdk == sdk }?.home?.let { return it }
-
-        val requirement = resolver.resolve(basePath, installed).firstOrNull { it.sdk == sdk } ?: return null
-        return installed.firstOrNull { it.sdk == sdk && it.version == requirement.effectiveVersion }?.home
+        val links = resolver.projectCandidates(basePath, installed)
+        val version = resolver.projectSelections(basePath, installed, links)
+            .firstOrNull { it.sdk == sdk }?.effectiveVersion ?: return null
+        return links.firstOrNull { it.sdk == sdk && it.version == version }?.home
+            ?: installed.firstOrNull { it.sdk == sdk && it.version == version }?.home
     }
 
     /** [declaredHome] against the versions the last scan found. */
@@ -61,8 +62,14 @@ object VfoxProjectSdks {
         val installed = VfoxService.getInstance().versions()
         for (sdkName in PROJECT_SDK_PRIORITY) {
             val home = declaredHome(basePath, sdkName, installed) ?: continue
-            val type = SdkTypeInjector.resolve(simpleTypeNames(sdkName)) ?: continue
-            SdkTableHelper.findByHome(type, home)?.let { return it }
+            val registered = ReadAction.compute<List<Pair<Sdk, String>>, RuntimeException> {
+                val type = SdkTypeInjector.resolve(simpleTypeNames(sdkName)) ?: return@compute emptyList()
+                ProjectJdkTable.getInstance().getSdksOfType(type).mapNotNull { sdk ->
+                    sdk.homePath?.let { sdk to it }
+                }
+            }
+            val canonicalHome = VfoxPathUtil.canonical(home)
+            registered.firstOrNull { VfoxPathUtil.canonical(it.second) == canonicalHome }?.let { return it.first }
         }
         return null
     }

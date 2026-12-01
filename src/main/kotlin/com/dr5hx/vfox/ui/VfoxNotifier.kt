@@ -3,12 +3,20 @@ package com.dr5hx.vfox.ui
 import com.dr5hx.vfox.VfoxBundle
 import com.dr5hx.vfox.inject.InjectResult
 import com.dr5hx.vfox.model.VfoxScan
+import com.dr5hx.vfox.model.VfoxScanIssue
 import com.dr5hx.vfox.model.VfoxSdkVersion
 import com.dr5hx.vfox.settings.VfoxSettings
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
+
+/** Known discovery issues are translated at the display boundary. The scan log keeps its diagnostics. */
+internal fun VfoxScan.userMessage(): String? = when (issue) {
+    VfoxScanIssue.HOME_NOT_FOUND -> VfoxBundle.message("scan.homeNotFound")
+    VfoxScanIssue.EMPTY_STORAGE -> VfoxBundle.message("scan.emptyStorage", sdkRoot)
+    null -> error
+}
 
 /**
  * Shows the balloon reported after a scan finds vfox SDKs.
@@ -54,7 +62,7 @@ object VfoxNotifier {
 
         if (summary == null) {
             // Nothing found: only worth a balloon when an error explains why.
-            scan.error?.let {
+            scan.userMessage()?.let {
                 notify(VfoxBundle.message("notification.none.title"), it, NotificationType.WARNING, project)
             }
             return
@@ -68,9 +76,9 @@ object VfoxNotifier {
         val body = buildString {
             append(summary)
             if (registered != null) {
-                append("\n\n")
+                append("\n")
                 append(VfoxBundle.message("notification.registered", added, present))
-                if (failed > 0) append(VfoxBundle.message("notification.failed", failed))
+                if (failed > 0) append("\n" + VfoxBundle.message("notification.failed", failed))
             }
         }
 

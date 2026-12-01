@@ -1,9 +1,10 @@
 package com.dr5hx.vfox.inject
 
 import com.dr5hx.vfox.settings.VfoxSettings
-import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.projectRoots.ProjectJdkTable
 import com.intellij.openapi.roots.ProjectRootManager
 
 /**
@@ -26,7 +27,7 @@ import com.intellij.openapi.roots.ProjectRootManager
 class VfoxProjectSdkInitializer : VfoxProjectInitializer {
 
     override fun apply(project: Project) {
-        if (!VfoxSettings.getInstance().applyProjectSdkDefaults) return
+        if (project.isDisposed || !VfoxSettings.getInstance().applyProjectSdkDefaults) return
         val basePath = project.basePath ?: return
 
         val wanted = try {
@@ -36,19 +37,21 @@ class VfoxProjectSdkInitializer : VfoxProjectInitializer {
             return
         } ?: return
 
-        val rootManager = ProjectRootManager.getInstance(project)
-        // Already right: compared on the home path rather than the name, because a project may point
-        // at the same SDK under a different name (hand-added, or renamed), and rewriting it on every
-        // start-up would be noise. Links are resolved, so the project's `.vfox/sdks` link and the
-        // store directory behind it count as the same home.
-        val current = rootManager.projectSdk?.homePath
-        if (current != null && VfoxPathUtil.sameRealPath(current, wanted.homePath)) return
+        // Resolve links off the EDT so a project-local link counts as the same SDK home.
+        val (current, target) = ReadAction.compute<Pair<String?, String?>?, RuntimeException> {
+            if (project.isDisposed) return@compute null
+            ProjectRootManager.getInstance(project).projectSdk?.homePath to wanted.homePath
+        } ?: return
+        if (VfoxPathUtil.sameRealPath(current, target)) return
 
         try {
-            ApplicationManager.getApplication().runWriteAction {
+            project.writeSdkDefault {
+                val rootManager = ProjectRootManager.getInstance(project)
+                if (rootManager.projectSdk?.homePath != current || wanted.homePath != target) return@writeSdkDefault
+                if (wanted !in ProjectJdkTable.getInstance().allJdks) return@writeSdkDefault
                 rootManager.setProjectSdk(wanted)
+                thisLogger().info("vfox: set the project SDK to ${wanted.name}")
             }
-            thisLogger().info("vfox: set the project SDK to ${wanted.name}")
         } catch (e: Exception) {
             thisLogger().debug("vfox: could not set the project SDK", e)
         }

@@ -1,10 +1,24 @@
 package com.dr5hx.vfox.core
 
 import com.dr5hx.vfox.model.VfoxScan
+import com.dr5hx.vfox.model.VfoxScanIssue
 import com.dr5hx.vfox.model.VfoxSdk
 import com.dr5hx.vfox.model.VfoxSdkVersion
-import com.intellij.openapi.diagnostic.thisLogger
 import java.io.File
+import java.io.IOException
+
+private val ansiSgr = Regex("""\x1B\[[0-9;:]*m""")
+
+/** Reads `sdk -> version` lines from `vfox current`, including its colored output. */
+internal fun parseCurrent(output: String): Map<String, String> = buildMap {
+    for (line in ansiSgr.replace(output, "").lineSequence()) {
+        val parts = line.split("->")
+        if (parts.size != 2) continue
+        val name = parts[0].trim()
+        val version = parts[1].trim()
+        if (name.isNotEmpty() && version.isNotEmpty() && version != "N/A") put(name, version)
+    }
+}
 
 /**
  * Enumerates every SDK version vfox has installed on this machine.
@@ -20,10 +34,8 @@ import java.io.File
  * The version list always comes from disk (fast, and matches what `vfox list` reports); the CLI is
  * then consulted per version to enrich it with home and environment details.
  *
- * The directory shape is *not* uniform, which is the one thing to know before touching this: most
- * SDKs live under `<storage>/cache/<sdk>/v-<version>/`, but some (golang on a typical Windows
- * install) sit directly at `<storage>/<sdk>/v-<version>/`. [enumerateSdks] therefore consults both
- * locations for every SDK name rather than assuming a single root.
+ * [enumerateSdks] checks `<storage>/<sdk>/v-<version>/` as well as the nested
+ * `<storage>/cache/<sdk>/v-<version>/` layout found on older installations.
  */
 class VfoxScanner(
     private val locator: VfoxHomeLocator = VfoxHomeLocator(),
@@ -32,9 +44,13 @@ class VfoxScanner(
 
     fun scan(): VfoxScan {
         val home = locator.locateHome()
-            ?: return VfoxScan(error = "vfox home directory not found")
+            ?: return VfoxScan(error = "vfox home directory not found", issue = VfoxScanIssue.HOME_NOT_FOUND)
 
-        val storageRoot = locator.locateSdkRoot(home)
+        val storageRoot = try {
+            locator.locateSdkRoot(home)
+        } catch (failure: IOException) {
+            return VfoxScan(home = home.absolutePath, error = failure.toString())
+        }
         val sdks = enumerateSdks(storageRoot, locator.locatePluginRoot(home))
 
         if (sdks.isEmpty()) {
@@ -42,13 +58,16 @@ class VfoxScanner(
                 home = home.absolutePath,
                 sdkRoot = storageRoot.absolutePath,
                 error = "No installed SDKs found under ${storageRoot.absolutePath}",
+                issue = VfoxScanIssue.EMPTY_STORAGE,
             )
         }
 
-        val activeVersions = detectActiveVersions()
+        val activeVersions = VfoxProjectResolver(runner).localSelections(locator.locateUserHome())
+            .associate { it.sdk to it.version }
         val result = sdks.map { sdk ->
-            sdk.copy(versions = sdk.versions.map { version ->
-                version.copy(active = activeVersions[sdk.name] == version.version)
+            val declared = activeVersions[sdk.name]
+            sdk.copy(globalDeclaration = declared, versions = sdk.versions.map { version ->
+                version.copy(active = declared == version.version)
             })
         }
         return VfoxScan(home = home.absolutePath, sdkRoot = storageRoot.absolutePath, sdks = result)
@@ -75,26 +94,18 @@ class VfoxScanner(
         }
     }
 
-    /**
-     * Reads installed versions for [sdk] from every candidate directory.
-     *
-     * vfox splits its SDKs across layouts — most under `<storage>/cache/<sdk>/v-<version>/`, some
-     * (golang on this machine) directly under `<storage>/<sdk>/v-<version>/`. Both are consulted and
-     * the results merged, so no SDK is missed for living in the "other" place.
-     */
+    /** Merges installed versions from both directory layouts, keeping each version once per SDK. */
     private fun installedVersions(storageRoot: File, sdk: String): List<VfoxSdkVersion> {
         val seen = LinkedHashSet<String>()
         val versions = ArrayList<VfoxSdkVersion>()
 
         for (sdkDir in locator.sdkRootCandidates(storageRoot, sdk)) {
             if (!sdkDir.isDirectory) continue
-            val names = sdkDir.listFiles()
-                ?.filter { it.isDirectory && it.name.startsWith(VERSION_PREFIX) }
-                ?.map { it.name.removePrefix(VERSION_PREFIX) }
-                ?.filter { it.isNotEmpty() }
-                .orEmpty()
-            for (version in names) {
-                if (seen.add(version)) versions += enrich(sdk, version, sdkDir)
+            for (entry in sdkDir.listFiles().orEmpty()) {
+                if (!entry.name.startsWith(VERSION_PREFIX)) continue
+                val version = entry.name.removePrefix(VERSION_PREFIX)
+                val payload = locator.runtimeHome(entry, sdk, historicalScan = true) ?: continue
+                if (seen.add(version)) versions += enrich(sdk, version, payload)
             }
         }
         return versions.sortedWith(VERSION_ORDER_BY_VERSION)
@@ -104,46 +115,13 @@ class VfoxScanner(
      * Enriches a version with its home and environment via `vfox info --json`, falling back to the
      * on-disk layout when the CLI is unavailable or the version is not resolvable.
      */
-    private fun enrich(sdk: String, version: String, sdkDir: File): VfoxSdkVersion {
+    private fun enrich(sdk: String, version: String, payload: File): VfoxSdkVersion {
         val json = runner.run(listOf("info", "$sdk@$version", "--json"), workingDirectory = null)
         if (json != null) {
             val parsed = parseInfo(sdk, version, json)
             if (parsed != null) return parsed
         }
-        return VfoxSdkVersion(sdk = sdk, version = version, home = diskHome(sdkDir, sdk, version))
-    }
-
-    /**
-     * The on-disk home for a version, e.g. `<sdkDir>/v-24.14.0/nodejs-24.14.0`.
-     *
-     * Falls back to the version directory itself for layouts that do not nest a named subdirectory.
-     */
-    private fun diskHome(sdkDir: File, sdk: String, version: String): String? {
-        val versionDir = File(sdkDir, "$VERSION_PREFIX$version")
-        if (!versionDir.isDirectory) return null
-        val nested = versionDir.listFiles()?.firstOrNull { it.isDirectory && it.name.startsWith("$sdk-") }
-        return (nested ?: versionDir).absolutePath
-    }
-
-    /**
-     * Maps each SDK to the version vfox currently activates, read from `vfox current`.
-     *
-     * `vfox current` resolves against the working directory, so running it in the vfox home itself
-     * reports the globally active versions rather than a project's.
-     */
-    private fun detectActiveVersions(): Map<String, String> {
-        val result = HashMap<String, String>()
-        val json = runner.run(listOf("current"), workingDirectory = null)
-        if (json != null) {
-            // `vfox current` prints lines like "nodejs -> 24.14.0"; N/A means no active version.
-            for (line in json.lineSequence()) {
-                val parts = line.split("->").map { it.trim() }
-                if (parts.size != 2) continue
-                val (name, version) = parts
-                if (version.isNotEmpty() && version != "N/A") result[name] = version
-            }
-        }
-        return result
+        return VfoxSdkVersion(sdk = sdk, version = version, home = payload.absolutePath)
     }
 
     companion object {

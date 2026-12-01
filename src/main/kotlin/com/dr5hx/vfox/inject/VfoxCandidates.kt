@@ -19,7 +19,7 @@ object VfoxCandidates {
      * file is dropped, so where a project link and its store target are both present the **link**
      * survives — the path the project, and the IDE's own configuration for it, actually uses. The
      * store path is not lost: a project candidate carries it as
-     * [VfoxSdkVersion.storageHome], and the tool window shows it in the *Original* column.
+     * [VfoxSdkVersion.storageHome], which is visible in the version details.
      *
      * A version whose home is unknown cannot be compared and is kept as-is; nothing is ever dropped
      * for being unresolvable, only for naming a file already present.

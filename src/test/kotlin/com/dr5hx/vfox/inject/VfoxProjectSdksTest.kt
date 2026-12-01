@@ -7,13 +7,7 @@ import org.junit.Test
 import java.io.File
 import kotlin.io.path.createTempDirectory
 
-/**
- * Checks the shared resolution of "what does this project declare for one SDK".
- *
- * Every project-level write (Node runtime, project JDK, Go SDK) asks this, so the two rules it
- * encodes — the project's own `.vfox/sdks` link wins, and a declared version binds to an installed
- * release — are what keep those writes agreeing with each other and with the tool window.
- */
+/** Checks which home the project JDK, Node runtime and Go SDK initializers will use. */
 class VfoxProjectSdksTest {
 
     @Test
@@ -31,6 +25,33 @@ class VfoxProjectSdksTest {
         } finally {
             dir.deleteRecursively()
             storage.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a project link is preferred only while it matches the effective declaration`() {
+        val dir = createTempDirectory("vfox-psdks-change").toFile()
+        try {
+            val store = File(dir, "cache/nodejs/v-18.20.8/nodejs-18.20.8").apply { mkdirs() }
+            val newer = File(dir, "cache/nodejs/v-22.1.0/nodejs-22.1.0").apply { mkdirs() }
+            val link = File(dir, ".vfox/sdks/nodejs")
+            link(link, store)
+            val installed = listOf(
+                VfoxSdkVersion("nodejs", "18.20.8", home = store.absolutePath),
+                VfoxSdkVersion("nodejs", "22.1.0", home = newer.absolutePath),
+            )
+            val declaration = File(dir, ".tool-versions")
+            declaration.writeText("nodejs 18")
+            assertEquals(link.absolutePath, VfoxProjectSdks.declaredHome(dir.absolutePath, "nodejs", installed))
+            declaration.writeText("nodejs 22")
+            assertEquals(newer.absolutePath, VfoxProjectSdks.declaredHome(dir.absolutePath, "nodejs", installed))
+            java.nio.file.Files.delete(link.toPath())
+            link(link, newer)
+            assertEquals(link.absolutePath, VfoxProjectSdks.declaredHome(dir.absolutePath, "nodejs", installed))
+            declaration.writeText("nodejs 99")
+            assertNull(VfoxProjectSdks.declaredHome(dir.absolutePath, "nodejs", installed))
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

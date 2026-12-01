@@ -2,8 +2,8 @@
 
 <https://github.com/dr5hx/vfox-integrator>
 
-An IntelliJ Platform plugin that detects SDKs managed by [vfox](https://vfox.dev) and offers them as
-selectable SDK candidates in the IDE, so vfox paths no longer have to be registered by hand.
+An IntelliJ Platform plugin for managing [vfox](https://vfox.dev) SDKs and selecting them in the IDE.
+The vfox tool window can install versions, manage their plugins, and change global and project selections.
 
 vfox manages dozens of toolchains (java, nodejs, python, golang, kotlin, maven, gradle, bun, rust, …)
 with one command. This plugin reads what vfox has installed and surfaces it where the IDE expects
@@ -39,9 +39,9 @@ It runs in IntelliJ IDEA, WebStorm, PyCharm, GoLand, DataGrip and other IntelliJ
 Each integration is enabled only where the bundled plugin it needs is present: the same build loads in
 WebStorm (no Java plugin) and PyCharm (no Java, no Go) without failing.
 
-## What it does and does not do
+## SDK discovery and registration
 
-The plugin **offers candidates**; it does not silently rewrite a project's configuration.
+The plugin discovers installed versions at startup. You can manage installations and change vfox selections from the tool window.
 
 - Every installed vfox version is registered as a separate candidate (`vfox-java-21.0.2+14-librca`).
 - A project declaring versions in `.vfox.toml` / `.tool-versions` / `.node-version` / `.nvmrc` /
@@ -79,28 +79,38 @@ which is what the JetBrains Marketplace checks before re-signing a plugin with i
   the conventional install locations). The vfox *home* needs no setting: it is found from
   `VFOX_HOME`, `~/.vfox` or `~/.version-fox`.
 
-vfox's own CLI is preferred but not required: each version is enriched with its real home and
-environment via `vfox info <sdk>@<version> --json`, and when the CLI is unavailable the plugin falls
-back to reading the SDK directories on disk.
+The plugin can discover SDKs directly from disk. With the vfox CLI it also reads each version’s home
+and environment via `vfox info <sdk>@<version> --json`. Installing, uninstalling, and changing active
+versions require the executable. These management actions have been tested with vfox 1.1.0.
 
 ## Usage
 
 1. **Settings → Tools → vfox SDKs** — set the vfox executable only if it is not on the IDE's `PATH`;
    choose which SDK kinds to register, and enable the build-tool integrations you want.
-2. **The `vfox` tool window** (right dock) — lists every discovered version, marks the active one,
-   the version the current project requests, whether each row is a machine-wide version or one of the
-   project's own `.vfox/sdks` links, and how each SDK kind is supported (*SDK*, *build tool* or *env
-   only*). For a project link, the *Original* column shows the store path it resolves to. Columns are
-   sized to their content and the table scrolls sideways rather than squeezing eight columns into the
-   tool window's width — a long path is cut short in the cell and shown in full as a tooltip.
-   *Rescan* re-reads vfox; *Register as SDKs* adds the candidates; *Open Log* opens the detection log.
-   The list fills itself in when the start-up scan lands, without a manual rescan.
-3. The SDKs then appear in the usual dropdowns — no restart needed.
+2. In the **vfox** tool window, expand an SDK or type a version to find it. A globe beside the version
+   means it is active globally. A plain folder means it is active in this project. A globe sharing the
+   folder’s outline means the same version is active in both scopes. Hover over a version to read its scope and SDK home path.
+   **Project declaration** identifies a match from a parent project, a version range, a legacy file or a link.
+   **Global declaration** marks the installed match for a global prefix such as `22`.
+3. Right-click a version, or select it with the keyboard and press **Shift+F10**. **Use in this project**
+   and **Use globally** act on that version. An active scope offers **Clear** in the same place. The menu
+   also lets you copy its path or uninstall that version. The same scope controls appear in the version
+   details. Clearing a project selection restores the applicable fallback, including the global version.
+   Select an SDK family to see its project and global selections. Click a version there to jump to it,
+   or right-click the family to install another version of that SDK.
+4. Open **+ → Manage vfox plugins…** to add or remove an SDK manager. Choose **+ → Install SDK version…**
+   to download a version for an installed plugin. For Java, choose the JDK distribution before selecting a
+   release. The list shows support notes such as LTS and lets you filter to LTS releases when available.
+   To install a version missing from the list, select **Enter manually** and type it for the chosen
+   distribution. The plugin selectors show the installed plugin version, and the add list shows versions
+   from your configured vfox registry.
+   Removing a plugin shows the affected versions for confirmation.
+5. Management actions use the configured vfox executable and refresh open tool windows on completion.
+   The refresh icon rescans manually. **More actions** contains **Register SDKs in IDE**, **Scan details** and **Open log**.
 
-Once a scan detects SDKs the plugin shows one balloon summarising what it found (for example
-`java (5), nodejs (6), python (1)`) and records the full result in its own log file. Both are
-controlled from the same settings page; the log is also reachable from the *Open Log* button in the
-tool window.
+Automatic scan notifications can include a per-SDK count (for example `java (5), nodejs (6),
+python (1)`). A manual rescan updates the open tool window directly. Both notifications and logging
+are configurable in settings.
 
 The tool window and settings page are the only UI; the plugin adds no editor actions.
 
@@ -117,7 +127,7 @@ Two things tell you what the plugin saw, and both are on by default:
 
 | Mechanism | What it shows | Where |
 |---|---|---|
-| Notification | One balloon per scan that found SDKs, e.g. `vfox detected 12 SDK version(s)` with a per-SDK count | IDE balloon, and `idea.log` (the notification group is `logByDefault`) |
+| Notification | Automatic scan results with a per-SDK count | IDE notification group `vfox` |
 | Log file | Every scan in full: one line per version with its SDK, version, active flag, resolved home and environment variable names | `<IDE log dir>/vfox-integrator.log` |
 
 The log is separate from `idea.log` on purpose — it is small, it is never rotated mid-diagnosis, and
@@ -129,49 +139,46 @@ level and otherwise ignored, so neither can break a scan.
 
 ## How it finds things
 
-- **vfox home:** `VFOX_HOME`, else `~/.vfox`, else `~/.version-fox`. Not configurable — it is always
-  discoverable, so the only path worth a setting is the executable.
+- **vfox home** follows `VFOX_HOME` for shared plugins and installations. The per-user configuration
+  lives in `~/.version-fox` when it exists, otherwise `~/.vfox`. It is also the default shared home.
 - **vfox executable:** a path set in settings, else `PATH`, else the conventional install locations
   (`~/.vfox/bin`, scoop's shims).
-- **SDK storage:** `storage.sdkPath` from `<home>/config.yaml` when set (common on Windows, where
-  the home is on `C:` but SDKs live elsewhere), else `<home>/sdks`.
-- **Versions:** the `v-<version>` directories under each SDK, newest first. The SDK directory is
-  located in **both** shapes vfox uses — `<storage>/cache/<sdk>/` (most SDKs) and
-  `<storage>/<sdk>/` (golang, for instance) — because a scanner that checks only one of them finds
-  only the SDKs that happen to live there.
-- **Authoritative details:** `vfox info <sdk>@<version> --json` for home and environment variables;
-  `vfox current` for the active version.
+- **SDK storage** defaults to `<home>/cache`. A per-user `config.yaml` can override `storage.sdkPath`
+  from the shared configuration. The `sdks` directory in the per-user home holds links to globally active versions.
+- **Versions** come from the `v-<version>` directories under `<storage>/<sdk>/` and are listed
+  newest first. The scanner also checks `<storage>/cache/<sdk>/` for older layouts.
+- **Version details** come from `vfox info <sdk>@<version> --json`. Scope labels use the persisted
+  selection in the appropriate user or project directory. An existing `.vfox.toml` takes precedence
+  over `vfox.toml` and `.tool-versions`, including when its tools table is empty.
 
 ## What a project asks for
 
 A project's own version files are the authority, read upwards from the project directory:
-`.vfox.toml` (`[tools]`), `.tool-versions`, and the legacy `.node-version` / `.nvmrc` / `.sdkmanrc`
-vfox is configured to honour. The `vfox` CLI is consulted **only when those files declare nothing**,
-because the CLI also reports *inherited global* versions — a project with a Go-only `.vfox.toml`
-would otherwise be told it wants the machine's global Node.js. The project's own `.vfox/sdks` links
-are the last resort, consulted only when neither the files nor the CLI answer.
+`.vfox.toml` or `vfox.toml` (`[tools]`), `.tool-versions`, and the legacy `.node-version`, `.nvmrc` and `.sdkmanrc` files.
+Runtime integrations query the CLI when the project files declare nothing, then fall back to the
+project's `.vfox/sdks` links if the CLI has no answer. The tool window marks versions selected by
+the project files, or by its links when the files have no declarations. This lets the browser
+distinguish project selections from global versions inherited through the CLI.
 
 A declared version is not always installed exactly (`java = "11"` on a machine holding
 `11.0.16+8-librca`). Each requirement is resolved against what is installed, most exact first: the
 exact version, then a segment prefix (`11` → `11.0.16+8-librca`), then the nearest release on the
-same `major.minor` line (`3.9.15` → `3.9.16`). A project's `.vfox/sdks` link is read too, but only
-as a *source* of requirements when neither the files nor the CLI declare anything — it records the
-version vfox last selected and goes stale the moment the declaration changes, so it never overrides
-a declaration.
+same `major.minor` line (`3.9.15` → `3.9.16`). Project declarations take precedence over older
+links when the selected version changes.
 
 ### The project's own `.vfox/sdks` links
 
 When a project selects a version with `vfox use`, vfox records it as a directory link at
 `<project>/.vfox/sdks/<sdk>`, pointing into the machine-wide store. The plugin lists that link as a
 candidate **in its own right**, with the link path as the SDK home and the store it resolves to
-shown beside it in the tool window's *Original* column. This matters because the link is the path
+shown alongside it in the version details. This matters because the link is the path
 the project — and the IDE's own configuration for it, such as the Node.js interpreter — actually
 uses: WebStorm records `$PROJECT_DIR$/.vfox/sdks/nodejs/node`, not the store path.
 
 A link and the store directory it points at are the **same executable** under two names, and the
 IDE's SDK tables compare paths literally — so the plugin reduces candidates to one entry per real
 executable. The link survives (the path the project actually uses) and the store path stays visible
-in the *Original* column. Without this the IDE would list the same Node twice. Project links then
+in the version details. Without this the IDE would list the same Node twice. Project links then
 rank **first**: what a project selected sits above the machine-wide store, and the ordering is
 stable, so the newest-first version order is kept inside each group.
 
