@@ -16,6 +16,9 @@ internal sealed interface VfoxOperation {
     data class Install(override val sdk: String, val version: String) : VfoxOperation
     data class Uninstall(override val sdk: String, val version: String) : VfoxOperation
     data class AddPlugin(override val sdk: String) : VfoxOperation
+
+    /** Re-fetches an installed plugin's own definition. The SDK versions it manages are left in place. */
+    data class UpdatePlugin(override val sdk: String) : VfoxOperation
     data class RemovePlugin(override val sdk: String) : VfoxOperation
 }
 
@@ -90,6 +93,9 @@ internal class VfoxManagement(executable: File) {
                 is VfoxOperation.Install -> listOf("install", "--yes", spec(operation.version))
                 is VfoxOperation.Uninstall -> listOf("uninstall", spec(operation.version))
                 is VfoxOperation.AddPlugin -> listOf("add", sdk)
+                // `vfox update --help` advertises only --all, but a positional name is what it acts on:
+                // `vfox update java` re-fetches that plugin, and a bare `vfox update` is an argument error.
+                is VfoxOperation.UpdatePlugin -> listOf("update", sdk)
                 is VfoxOperation.RemovePlugin -> listOf("remove", "--yes", sdk)
             }
         }

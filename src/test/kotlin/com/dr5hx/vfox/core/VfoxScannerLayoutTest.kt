@@ -55,6 +55,24 @@ class VfoxScannerLayoutTest {
         )
 
         fun scan() = VfoxScanner(locator(), VfoxCommandRunner { _, _ -> null }).scan()
+
+        /** The plugin directory vfox would keep for [sdk], where that plugin caches its own state. */
+        fun plugin(sdk: String): File = File(home, "plugin/$sdk").apply { mkdirs() }
+    }
+
+    /** A release record as the plugins write it, with optional bundled additions. */
+    private fun release(version: String, note: String, addition: String = "") =
+        """{"Version":"$version","Name":"java","Note":"$note","Additions":[$addition]}"""
+
+    /** An addition record, which carries no additions of its own. */
+    private fun addition(version: String) = """{"Version":"$version","Name":"npm","Note":""}"""
+
+    /** Wraps [records] in the framing gob puts around them in a real cache file. */
+    private fun cache(vararg records: String): ByteArray {
+        // gob's type header and record framing are bytes, not text.
+        val framing = byteArrayOf(3, 'g'.code.toByte(), 'o'.code.toByte(), 'b'.code.toByte(), 1, 0)
+        val tail = byteArrayOf(127, 0)
+        return framing + records.flatMap { it.toByteArray(Charsets.UTF_8).toList() }.toByteArray() + tail
     }
 
     private fun withInstall(body: (Install) -> Unit) {
@@ -114,6 +132,61 @@ class VfoxScannerLayoutTest {
         assertEquals(null, scanner.scan().sdks.single().globalDeclaration)
         assertEquals(emptyList<String>(), active())
         assertEquals("20.20.2", VfoxProjectResolver(runner).localSelections(project).single().version)
+    }
+
+    @Test
+    fun `labels installed versions from the plugin's cached list`() = withInstall { install ->
+        install.version(install.cache, "java", "25.0.2+10")
+        install.version(install.cache, "java", "21.0.7-graal")
+        install.version(install.cache, "java", "17.0.2+8")
+        install.version(install.cache, "nodejs", "24.21.0")
+        install.writeConfig()
+        // vfox keeps each release's label in the plugin's cached version list, framed in gob.
+        // Each of these releases comes from a named distribution; the JDKs on disk have no release
+        // file, so the vendor has to come from the version name alone.
+        val java = install.plugin("java")
+        java.resolve(".available.cache").writeBytes(cache(
+            release("25.0.2+10", "LTS"),
+            release("21.0.7-graal", "LTS"),
+            release("17.0.2+8", ""),
+            release("19.0.0", "LTS"),
+        ))
+        // nodejs nests its npm companion inside each release; that record must not become a row.
+        install.plugin("nodejs").resolve(".available.cache").writeBytes(cache(
+            release("24.21.0", "", addition("11.19.0")),
+        ))
+
+        val sdks = install.scan().sdks.associateBy { it.name }
+
+        val javaVersions = sdks.getValue("java").versions.associate { it.version to it.note }
+        assertEquals("LTS", javaVersions["25.0.2+10"])
+        assertEquals("LTS", javaVersions["21.0.7-graal"])
+        assertEquals("", javaVersions["17.0.2+8"])
+        // A release the machine does not have must not appear just because the list names it.
+        assertEquals(3, javaVersions.size)
+        val nodejs = sdks.getValue("nodejs").versions
+        assertEquals(listOf("24.21.0"), nodejs.map { it.version })
+        assertEquals("", nodejs.single().note)
+    }
+
+    fun `names the JDK vendor of an installed version and leaves other SDKs alone`() = withInstall { install ->
+        install.version(install.cache, "java", "21.0.2+13")
+        install.version(install.cache, "java", "21.0.7-graal")
+        install.version(install.cache, "nodejs", "24.21.0")
+        install.writeConfig()
+        val java = install.plugin("java")
+        java.resolve(".available.cache").writeBytes(cache(
+            release("21.0.2+13", "LTS"),
+            release("21.0.7-graal", "LTS"),
+        ))
+
+        val sdks = install.scan().sdks.associateBy { it.name }
+
+        val javaVersions = sdks.getValue("java").versions.associate { it.version to it.vendor }
+        assertEquals("OpenJDK", javaVersions["21.0.2+13"])
+        assertEquals("GraalVM", javaVersions["21.0.7-graal"])
+        // nodejs releases all come from one place, so nothing is labelled.
+        assertEquals("", sdks.getValue("nodejs").versions.single().vendor)
     }
 
     @Test

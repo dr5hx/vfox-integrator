@@ -26,6 +26,7 @@ internal class VfoxSdkContextMenu(
     private val select: (VfoxOperation.Select) -> Unit,
     private val install: (String) -> Unit,
     private val uninstall: (String, String) -> Unit,
+    private val updatePlugin: (String) -> Unit,
 ) {
     fun installOnTree(parent: Disposable) {
         val tree = browser.tree
@@ -57,6 +58,8 @@ internal class VfoxSdkContextMenu(
         fun sameFamily() = browser.selectedSdk == sdk && browser.selectedVersion == null
         return DefaultActionGroup().apply {
             add(action(message("context.install", VfoxSdkCatalog.titleFor(sdk)), { !busy() && sameFamily() }) { install(sdk) })
+            // The plugin behind this SDK can be refreshed in place, the way a version is replaced.
+            add(action(message("context.updatePlugin"), { !busy() && sameFamily() }) { updatePlugin(sdk) })
             add(action(message(if (expanded) "context.collapse" else "context.expand"), {
                 sameFamily() && tree.isExpanded(tree.selectionPath) == expanded
             }) {

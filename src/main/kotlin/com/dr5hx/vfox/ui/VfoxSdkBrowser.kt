@@ -110,7 +110,8 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
         ToolTipManager.sharedInstance().registerComponent(tree)
         TreeSpeedSearch.installOn(tree, true) { path ->
             when (val item = (path.lastPathComponent as DefaultMutableTreeNode).userObject) {
-                is VfoxSdkVersion -> "${item.sdk} ${VfoxSdkCatalog.titleFor(item.sdk)} ${item.version}"
+                // The vendor is searchable too, so `temurin` finds a JDK the tree labels that way.
+                is VfoxSdkVersion -> "${item.sdk} ${VfoxSdkCatalog.titleFor(item.sdk)} ${item.version} ${item.vendor}"
                 is Family -> "${item.sdk} $item"
                 else -> ""
             }
@@ -260,6 +261,10 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
                 }
                 is VfoxSdkVersion -> {
                     append(item.version, SimpleTextAttributes.REGULAR_ATTRIBUTES)
+                    // Who built it, then the support label vfox prints for it: a JDK has to say
+                    // which of the twenty-odd builds of one Java version this is.
+                    if (item.vendor.isNotEmpty()) append("   ${item.vendor}", secondary)
+                    if (item.note.isNotEmpty()) append("   ${item.note}", secondary)
                     item
                 }
                 else -> null
@@ -363,7 +368,10 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
     }
 
     private fun showVersion(version: VfoxSdkVersion) {
-        addTitle("${VfoxSdkCatalog.titleFor(version.sdk)} ${version.version}")
+        val title = listOf(VfoxSdkCatalog.titleFor(version.sdk), version.version, version.vendor, version.note)
+            .filter { it.isNotEmpty() }
+            .joinToString("   ")
+        addTitle(title)
         onSelect?.let { select ->
             val links = JPanel(VerticalLayout(JBUI.scale(2))).apply { isOpaque = false }
             for (action in scopeActions(version)) {

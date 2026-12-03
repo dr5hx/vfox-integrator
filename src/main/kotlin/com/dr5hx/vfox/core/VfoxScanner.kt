@@ -83,19 +83,26 @@ class VfoxScanner(
     private fun enumerateSdks(storageRoot: File, pluginRoot: File): List<VfoxSdk> {
         val names = LinkedHashSet<String>()
         pluginRoot.listFiles()?.filter { it.isDirectory }?.forEach { names += it.name }
-        // Both layout shapes contribute names: `<storage>/cache/<sdk>` and `<storage>/<sdk>`.
         for (dir in listOf(File(storageRoot, VfoxHomeLocator.CACHE_DIR), storageRoot)) {
             dir.listFiles()?.filter { it.isDirectory }?.forEach { names += it.name }
         }
 
+        // vfox keeps each release's support label in the plugin's own cached list, so read every
+        // plugin once up front rather than walking those files again per version.
+        val notes = names.associateWith { pluginNotes(pluginRoot, it) }
+        VfoxLog.query(
+            "labels",
+            notes.entries.filter { it.value.isNotEmpty() }.joinToString(", ") { "${it.key} ${it.value.size}" }
+                .ifEmpty { "none" } + " from .available.cache",
+        )
         return names.sorted().mapNotNull { name ->
-            val versions = installedVersions(storageRoot, name)
+            val versions = installedVersions(storageRoot, name, notes[name].orEmpty())
             if (versions.isEmpty()) null else VfoxSdk(name, versions)
         }
     }
 
     /** Merges installed versions from both directory layouts, keeping each version once per SDK. */
-    private fun installedVersions(storageRoot: File, sdk: String): List<VfoxSdkVersion> {
+    private fun installedVersions(storageRoot: File, sdk: String, notes: Map<String, String>): List<VfoxSdkVersion> {
         val seen = LinkedHashSet<String>()
         val versions = ArrayList<VfoxSdkVersion>()
 
@@ -105,7 +112,9 @@ class VfoxScanner(
                 if (!entry.name.startsWith(VERSION_PREFIX)) continue
                 val version = entry.name.removePrefix(VERSION_PREFIX)
                 val payload = locator.runtimeHome(entry, sdk, historicalScan = true) ?: continue
-                if (seen.add(version)) versions += enrich(sdk, version, payload)
+                if (seen.add(version)) {
+                    versions += enrich(sdk, version, payload, notes[version].orEmpty(), vendor(sdk, version, payload))
+                }
             }
         }
         return versions.sortedWith(VERSION_ORDER_BY_VERSION)
@@ -115,17 +124,39 @@ class VfoxScanner(
      * Enriches a version with its home and environment via `vfox info --json`, falling back to the
      * on-disk layout when the CLI is unavailable or the version is not resolvable.
      */
-    private fun enrich(sdk: String, version: String, payload: File): VfoxSdkVersion {
+    private fun enrich(
+        sdk: String,
+        version: String,
+        payload: File,
+        note: String = "",
+        vendor: String = "",
+    ): VfoxSdkVersion {
         val json = runner.run(listOf("info", "$sdk@$version", "--json"), workingDirectory = null)
         if (json != null) {
             val parsed = parseInfo(sdk, version, json)
-            if (parsed != null) return parsed
+            if (parsed != null) return parsed.copy(note = note, vendor = vendor)
         }
-        return VfoxSdkVersion(sdk = sdk, version = version, home = payload.absolutePath)
+        return VfoxSdkVersion(sdk = sdk, version = version, home = payload.absolutePath, note = note, vendor = vendor)
+    }
+
+    /**
+     * Who built an installed release, for the SDKs whose releases come from more than one place.
+     *
+     * Only java qualifies: its plugin names every release after the distribution, so the name
+     * answers it without reading anything, and the installed JDK's own `release` file answers it
+     * for a version vfox linked under a name this table cannot read. Every other SDK's plugin
+     * offers a single flavour, so there is nothing to tell apart and nothing is read.
+     */
+    private fun vendor(sdk: String, version: String, home: File): String {
+        if (sdk != JAVA) return ""
+        return jdkVendor(version).takeIf { it.isNotEmpty() } ?: vendorFromRelease(home).orEmpty()
     }
 
     companion object {
         private const val VERSION_PREFIX = "v-"
+
+        /** The one SDK whose releases are built by many vendors, and so the only one labelled. */
+        private const val JAVA = "java"
 
         /** Orders discovered versions newest-first by their version string. */
         private val VERSION_ORDER_BY_VERSION = Comparator<VfoxSdkVersion> { a, b ->

@@ -54,14 +54,11 @@ class VfoxSettings : SimplePersistentStateComponent<VfoxSettings.State>(State())
         /**
          * Point each *project's* own SDK settings at the versions it declares.
          *
-         * The only integration that writes a project's configuration, which is why it is off by
-         * default: every other integration only offers candidates. Turning it on keeps the IDE's
-         * project-level settings correct for a project that selects versions with vfox — its Node
-         * runtime, its project JDK, its Go SDK — instead of leaving them on whatever was picked
-         * before. Whatever the project declares wins; nothing is written for an SDK it does not
-         * declare.
+         * Enabled by default so a project that selects versions with vfox uses them in the IDE
+         * as well. Nothing is written for an SDK the project does not declare. Disable this to
+         * register candidates without changing project settings.
          */
-        var applyProjectSdkDefaults by property(false)
+        var applyProjectSdkDefaults by property(true)
 
         /** Show a balloon when a scan detects vfox SDKs. */
         var notifyOnDetect by property(true)

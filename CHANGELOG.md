@@ -4,11 +4,34 @@
 
 ## [Unreleased]
 
+- Sync IDE project SDKs with the project's vfox selections by default, including after a rescan.
+  The single Project SDK slot prefers Java, then Python, then Kotlin. Node.js and Go use separate settings.
+- The vfox log links user operation outcomes to related commands and diagnostics by operation ID.
+  Commands record their start, exit status and duration, with short stdout and stderr summaries.
+  Raw output from configuration and environment commands is omitted. **Open log** in the tool
+  window shows the result.
 - Right-click an SDK version to use or clear it for the project or globally, copy its path, or uninstall
   it. The tree shows a globe for global use and a folder for project use. When both scopes use the
   same version, the globe and folder share one outline. Select an SDK family to see both versions or install another.
-- Add and remove vfox plugins, download SDK versions, and uninstall individual releases. Removing
-  a plugin shows the affected versions for confirmation.
+- Add, refresh and remove vfox plugins, download SDK versions, and uninstall individual releases.
+  The plugin page is one list: the field narrows it, and right-clicking a row (or **Shift+F10**)
+  offers what that row can do. Installed plugins are listed first and carry a check mark; each names
+  the release installed here, next to the one your registry offers when that is genuinely newer. The
+  catalog rows below them name the release installing one would fetch.
+  Right-clicking an installed one offers **Update plugin** and **Remove plugin**; anything else the
+  catalog carries offers **Install plugin**. Refreshing re-reads the plugin definition and keeps the
+  versions it already manages; you can also do it from an SDK family's context menu. Removing a plugin shows the affected
+  versions for confirmation.
+- Each installed version in the tree shows the label vfox gives it — **LTS**, **stable**, **JavaFX** and
+  the like — read from the plugin's own cached version list, so it costs no extra vfox call. The label
+  also appears in the version's detail pane.
+- A Java version in the tree names the vendor that built it — `Temurin`, `Zulu`, `Liberica`,
+  `Corretto` and the rest. The java plugin offers one Java version from twenty-odd distributions, so
+  the number alone does not say which build is installed; vfox writes the short name into the release
+  name (`21.0.2+13-tem`), and that is where the label is read from. A release with no such suffix is
+  the OpenJDK build, a JavaFX one is read past its `-fx`, and a JDK linked under a name vfox does not
+  recognise falls back to the vendor recorded in the JDK's own `release` file. No other SDK needs
+  this: vfox offers each of their releases from a single source.
 - The install dialog offers a JDK distribution selector and shows release notes, bundled tools and LTS
   status where provided. Plugin choices display the version installed locally or offered by the registry.
 

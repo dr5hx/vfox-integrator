@@ -6,11 +6,15 @@ import com.dr5hx.vfox.inject.InjectResult
 import com.dr5hx.vfox.inject.SdkInjectorRegistry
 import com.dr5hx.vfox.inject.SdkInjectors
 import com.dr5hx.vfox.inject.VfoxProjectInitializer
+import com.dr5hx.vfox.model.VfoxScan
 import com.dr5hx.vfox.settings.VfoxSettings
 import com.dr5hx.vfox.ui.VfoxNotifier
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Scans vfox once at IDE start-up and registers the discovered SDKs.
@@ -51,11 +55,7 @@ class VfoxStartupActivity : ProjectActivity {
             return
         }
 
-        val counts = SdkInjectorRegistry.registerAll(
-            versions = scan.allVersions(),
-            isEnabled = settings::isRegistrationEnabled,
-        )
-        VfoxLog.registration(counts)
+        val counts = registerScan(project, scan)
         thisLogger().info(
             "vfox: registered ${counts[InjectResult.ADDED] ?: 0} new SDK(s), " +
                 "${counts[InjectResult.ALREADY_PRESENT] ?: 0} already present"
@@ -65,6 +65,16 @@ class VfoxStartupActivity : ProjectActivity {
     }
 
     companion object {
+        /** Register the scan before applying project defaults. The SDK tables require EDT writes. */
+        internal suspend fun registerScan(project: Project, scan: VfoxScan): Map<InjectResult, Int> {
+            if (scan.isEmpty) return emptyMap()
+            return withContext(Dispatchers.EDT) {
+                if (project.isDisposed) return@withContext emptyMap()
+                SdkInjectorRegistry.registerAll(scan.allVersions(), VfoxSettings.getInstance()::isRegistrationEnabled)
+                    .also(VfoxLog::registration)
+            }
+        }
+
         /** Apply the enabled project defaults after a rescan and any opted-in SDK registration.
          * Call from IO without a read action. The initializers perform IDE writes on the EDT.
          */

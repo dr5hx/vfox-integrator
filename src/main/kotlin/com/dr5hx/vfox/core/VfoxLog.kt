@@ -126,6 +126,14 @@ object VfoxLog {
         append(if (version.active) "active" else "      ")
         append("  ")
         append(version.home ?: "(no home)")
+        if (version.vendor.isNotEmpty()) {
+            append("  vendor=")
+            append(version.vendor)
+        }
+        if (version.note.isNotEmpty()) {
+            append("  note=")
+            append(version.note)
+        }
         if (version.variables.isNotEmpty()) {
             append("  vars=")
             append(version.variables.keys.sorted().joinToString(","))
@@ -193,6 +201,7 @@ object VfoxLog {
         is VfoxOperation.Install -> "install ${operation.sdk}@${operation.version}"
         is VfoxOperation.Uninstall -> "uninstall ${operation.sdk}@${operation.version}"
         is VfoxOperation.AddPlugin -> "add-plugin ${operation.sdk}"
+        is VfoxOperation.UpdatePlugin -> "update-plugin ${operation.sdk}"
         is VfoxOperation.RemovePlugin -> "remove-plugin ${operation.sdk}"
     }
 

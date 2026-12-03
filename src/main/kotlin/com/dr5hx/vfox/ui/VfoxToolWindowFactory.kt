@@ -1,6 +1,7 @@
 package com.dr5hx.vfox.ui
 
 import com.dr5hx.vfox.VfoxBundle.message
+import com.dr5hx.vfox.VfoxStartupActivity
 import com.dr5hx.vfox.core.VfoxActionExecutor
 import com.dr5hx.vfox.core.VfoxActionExecutor.Outcome
 import com.dr5hx.vfox.core.VfoxHomeLocator
@@ -48,6 +49,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.BorderLayout
@@ -138,7 +140,8 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
                 audit.run("open log", recordStart = false, summarize = { it }, action = ::openLog)
             })
         }
-        VfoxSdkContextMenu(browser, { busy }, actions::select, { sdk -> actions.install(family = sdk) }, actions::uninstall).installOnTree(this)
+        VfoxSdkContextMenu(browser, { busy }, actions::select, { sdk -> actions.install(family = sdk) }, actions::uninstall,
+            actions::updatePlugin).installOnTree(this)
         val toolbar = ActionManager.getInstance().createActionToolbar("VfoxSdkBrowser", DefaultActionGroup(add, rescanAction, more), true)
         toolbar.targetComponent = component
         toolbar.setReservePlaceAutoPopupIcon(false)
@@ -233,10 +236,20 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
         scope.launch {
             try {
                 audit.runSuspending("manual rescan", summarize = { it }) {
-                    val scan = withContext(Dispatchers.IO) { service.rescan() } // Delivered to every open window.
+                    val (scan, failedRegistrations) = withContext(Dispatchers.IO) {
+                        val result = service.rescan() // Completion is delivered to every open window.
+                        val failed = if (VfoxSettings.getInstance().applyProjectSdkDefaults) {
+                            val counts = VfoxStartupActivity.registerScan(project, result)
+                            VfoxStartupActivity.refreshIntegrations(project)
+                            counts[InjectResult.FAILED] ?: 0
+                        } else 0
+                        result to failed
+                    }
+                    val summary = "SDKs=${scan.sdks.size} versions=${scan.allVersions().size}"
                     scan.error?.let { Outcome.failed(it) }
                         ?: scan.issue?.let { Outcome.skipped(it.name) }
-                        ?: Outcome.succeeded("SDKs=${scan.sdks.size} versions=${scan.allVersions().size}")
+                        ?: if (failedRegistrations > 0) Outcome.failed("$summary; registration failed=$failedRegistrations")
+                        else Outcome.succeeded(summary)
                 }
             } finally {
                 scanning = false
@@ -280,15 +293,21 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
             audit.run("register SDKs", summarize = { it }) { Outcome.skipped("no versions or tool window busy") }
             return
         }
-        audit.run("register SDKs", summarize = { it }) {
-            val counts = SdkInjectorRegistry.registerAll(versions, VfoxSettings.getInstance()::isRegistrationEnabled)
-            val failed = counts[InjectResult.FAILED] ?: 0
-            val result = message("toolwindow.register.result", counts[InjectResult.ADDED] ?: 0, counts[InjectResult.ALREADY_PRESENT] ?: 0)
-            val title = message("toolwindow.action.register")
-            if (failed > 0) Messages.showWarningDialog(project, result + "\n" + message("toolwindow.register.failed", failed, VfoxLog.logFilePath()), title)
-            else Messages.showInfoMessage(project, result, title)
-            val summary = VfoxLog.registrationLine(counts)
-            if (failed > 0) Outcome.failed(summary) else Outcome.succeeded(summary)
+        val candidates = versions
+        scope.launch {
+            audit.runSuspending<Outcome>("register SDKs", summarize = { it }) {
+                coroutineScope {
+                    val counts = SdkInjectorRegistry.registerAll(candidates, VfoxSettings.getInstance()::isRegistrationEnabled)
+                    val failed = counts[InjectResult.FAILED] ?: 0
+                    val result = message("toolwindow.register.result", counts[InjectResult.ADDED] ?: 0, counts[InjectResult.ALREADY_PRESENT] ?: 0)
+                    val title = message("toolwindow.action.register")
+                    launch(Dispatchers.IO) { VfoxStartupActivity.refreshIntegrations(project) }
+                    if (failed > 0) Messages.showWarningDialog(project, result + "\n" + message("toolwindow.register.failed", failed, VfoxLog.logFilePath()), title)
+                    else Messages.showInfoMessage(project, result, title)
+                    val summary = VfoxLog.registrationLine(counts)
+                    if (failed > 0) Outcome.failed(summary) else Outcome.succeeded(summary)
+                }
+            }
         }
     }
 

@@ -3,19 +3,30 @@ package com.dr5hx.vfox.ui
 import com.dr5hx.vfox.VfoxBundle.message
 import com.dr5hx.vfox.core.JavaDistribution
 import com.dr5hx.vfox.core.VfoxActionExecutor
+import com.dr5hx.vfox.core.VfoxActionExecutor.Outcome
 import com.dr5hx.vfox.core.VfoxManagement.Companion.isSdkName
 import com.dr5hx.vfox.core.VfoxManagement.Companion.isVersion
 import com.dr5hx.vfox.core.VfoxOperation
 import com.dr5hx.vfox.core.VfoxPlugin
+import com.dr5hx.vfox.core.VfoxPluginCatalog
 import com.dr5hx.vfox.core.VfoxSdkRelease
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionPlaces
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CustomShortcutSet
+import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.DocumentAdapter
+import com.intellij.ui.PopupHandler
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
@@ -23,6 +34,7 @@ import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.components.panels.VerticalLayout
+import com.intellij.ui.icons.IconWrapperWithToolTip
 import com.intellij.util.ui.JBUI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,15 +44,61 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import java.awt.BorderLayout
+import java.awt.Component
+import java.awt.Point
 import java.awt.event.HierarchyEvent
 import javax.swing.DefaultListModel
+import javax.swing.Icon
+import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JList
 import javax.swing.JPanel
-import javax.swing.JTabbedPane
 import javax.swing.ListSelectionModel
 import javax.swing.event.DocumentEvent
 
+/**
+ * The catalog's plugins plus every manager installed here, so one the registry does not carry stays visible.
+ * Installed managers come first — they are the ones with something to do — and each group is alphabetical.
+ */
+internal fun pluginEntries(loaded: List<String>, installed: List<String>): List<String> =
+    installed.distinct().sorted() + loaded.distinct().sorted().filterNot { it in installed }
+
+/** One entry of a plugin row's menu: its caption key, its icon, and what the dialog leaves with. */
+internal data class VfoxPluginRowAction(val titleKey: String, val icon: Icon?, val operation: VfoxOperation)
+
+/**
+ * A row's only meaningful actions: an installed manager refreshes its definition or goes away, and
+ * anything else the catalog carries can be installed. Nothing offers what the row already is.
+ */
+internal fun pluginRowActions(id: String, installed: Set<String>): List<VfoxPluginRowAction> = if (id in installed) listOf(
+    VfoxPluginRowAction("manage.updatePlugin", AllIcons.Actions.Refresh, VfoxOperation.UpdatePlugin(id)),
+    VfoxPluginRowAction("manage.removePlugin", null, VfoxOperation.RemovePlugin(id)),
+) else listOf(
+    VfoxPluginRowAction("manage.dialog.installPlugin", AllIcons.Actions.Install, VfoxOperation.AddPlugin(id)),
+)
+
+/**
+ * What a row says about versions. A catalog row names the release installing it would fetch; an
+ * installed row names the release installed here, and the registry's too when that is genuinely newer.
+ * [known] is false while the lookup is still running.
+ */
+internal fun pluginRowSummary(installed: Boolean, known: Boolean, local: String?, catalog: String?): String {
+    if (!known) return message("manage.dialog.registryLoading")
+    if (!installed) {
+        return catalog?.let { message("manage.dialog.registryVersion", it) } ?: message("manage.dialog.registryUnavailable")
+    }
+    return local?.let { here ->
+        catalog?.takeIf { VfoxPluginCatalog.updateAvailable(here, it) }
+            ?.let { message("manage.dialog.installedUpdate", here, it) }
+            ?: message("manage.dialog.installedVersion", here)
+    } ?: message("manage.dialog.versionUnavailable")
+}
+
+/**
+ * One list for the whole plugin lifecycle: the field narrows it, and a row's context menu adds,
+ * refreshes or removes that manager. Installed managers are listed first, carry a check mark and name
+ * the release installed here; the catalog rows below them name the release installing one would fetch.
+ */
 internal fun choosePluginOperation(
     project: Project,
     installed: List<String>,
@@ -49,87 +107,137 @@ internal fun choosePluginOperation(
     catalog: () -> List<String>,
 ): VfoxOperation? {
     val names = installed.filter(::isSdkName).distinct().sorted()
+    val installedIds = names.toSet()
     val dialog = object : CatalogDialog<String>(project, message("manage.dialog.plugins"), message("manage.dialog.name"), names, pluginInfo) {
-        val tabs = JTabbedPane()
-        val adding get() = tabs.selectedIndex == 0
-        val registryLabel = JBLabel()
-        val versions = mutableMapOf<String, String?>()
-        val pending = mutableSetOf<String>()
+        val catalogVersions = mutableMapOf<String, Pair<String?, String?>>()
+        val pendingVersions = mutableMapOf<String, Job>()
+        var pendingOperation: VfoxOperation? = null
 
         init {
-            list.cellRenderer = catalogRenderer { id -> id to versionText(id) }
-            tabs.addTab(message("manage.dialog.add"), choices)
-            tabs.addTab(message("manage.dialog.remove"), JPanel(VerticalLayout(JBUI.scale(8))).apply {
-                add(labeled(message("manage.dialog.installed"), plugins))
-                add(registryLabel)
-            })
-            tabs.setEnabledAt(1, names.isNotEmpty())
-            tabs.addChangeListener {
-                setOKButtonText(message(if (adding) "manage.dialog.add" else "manage.dialog.remove"))
-                selectionChanged()
-            }
-            plugins.addActionListener { selectionChanged() }
-            listPane.viewport.addChangeListener { if (list.isShowing) loadVisibleVersions() }
+            list.cellRenderer = catalogRenderer(icon = { id -> installedMark(id) }) { id -> id to catalogSummary(id) }
             setOKButtonText(message("manage.dialog.add"))
             init()
+            // The registry is asked about a plugin only once its row is on screen.
+            listPane.viewport.addChangeListener { loadVisibleVersions() }
+            listPane.addHierarchyListener { event ->
+                if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && listPane.isShowing) loadVisibleVersions()
+            }
+            list.addMouseListener(object : PopupHandler() {
+                override fun invokePopup(comp: Component, x: Int, y: Int) {
+                    if (selectRowAt(x, y)) showRowMenu(x, y)
+                }
+            })
+            // Shift+F10 and the context menu key open the same menu for the selected row.
+            rowMenuAction().registerCustomShortcutSet(CustomShortcutSet.fromString("shift F10", "CONTEXT_MENU"), list, disposable)
             selectionChanged()
         }
 
-        fun versionText(id: String): String = versions[id] ?: if (id in versions) message("manage.dialog.versionUnavailable") else ""
+        /** An installed row names its own version; a catalog row names the version installing it would fetch. */
+        fun catalogSummary(id: String): String {
+            val versions = catalogVersions[id]
+            return pluginRowSummary(id in installedIds, versions != null, versions?.first, versions?.second)
+        }
+
+        /** The check mark marks an installed manager; its tooltip is also what a screen reader announces. */
+        fun installedMark(id: String): Icon? =
+            if (id in installedIds) {
+                IconWrapperWithToolTip(AllIcons.General.GreenCheckmark) { message("manage.dialog.installed") }
+            } else null
 
         fun loadVersion(id: String) {
-            if (id in versions || !pending.add(id)) return
-            loadMetadata({ registryVersion(id) }) { value ->
-                pending.remove(id)
-                versions[id] = value
+            if (id in catalogVersions || id in pendingVersions) return
+            // Installed rows name both releases, so they read the local metadata and the registry; a
+            // catalog row only needs the registry version it would fetch.
+            val read = if (id in installedIds) {
+                { val local = pluginInfo(id).version; local to registryVersion(id) }
+            } else {
+                { null to registryVersion(id) }
+            }
+            pendingVersions[id] = loadMetadata({ read() }) { value ->
+                pendingVersions.remove(id)
+                // A failed lookup is remembered as "both unknown", so the row stops saying it is still loading.
+                catalogVersions[id] = value ?: (null to null)
                 list.repaint()
-                if (!adding && installedPlugin?.name == id) updateRegistryLabel(id)
             }
         }
 
         fun loadVisibleVersions() {
+            if (!list.isShowing) return
             val first = list.firstVisibleIndex
             val last = list.lastVisibleIndex
             if (first >= 0) for (i in first..last) loadVersion(list.model.getElementAt(i))
-            list.selectedValue?.let(::loadVersion)
+            list.selectedValue?.let { loadVersion(it) }
         }
 
-        fun updateRegistryLabel(id: String) {
-            registryLabel.text = when {
-                id !in versions -> message("manage.dialog.registryLoading")
-                versions[id] == null -> message("manage.dialog.registryUnavailable")
-                else -> message("manage.dialog.registryVersion", versions[id].orEmpty())
+        fun selectRowAt(x: Int, y: Int): Boolean {
+            val index = list.locationToIndex(Point(x, y))
+            val bounds = if (index < 0) null else list.getCellBounds(index, index)
+            if (bounds == null || !bounds.contains(x, y)) return false
+            list.selectedIndex = index
+            return true
+        }
+
+        /** Refresh or remove an installed manager, install one the catalog offers, for this row only. */
+        fun showRowMenu(x: Int, y: Int) {
+            val id = list.selectedValue ?: return
+            val group = DefaultActionGroup().apply {
+                for (choice in pluginRowActions(id, installedIds)) {
+                    add(rowAction(message(choice.titleKey), choice.icon) { leaveWith(choice.operation) })
+                }
             }
+            val popup = ActionManager.getInstance().createActionPopupMenu(ActionPlaces.POPUP, group)
+            popup.setTargetComponent(list)
+            popup.component.show(list, x, y)
+        }
+
+        fun showSelectedRowMenu() {
+            val index = list.selectedIndex
+            if (index < 0) return
+            val bounds = list.getCellBounds(index, index) ?: return
+            list.scrollRectToVisible(bounds)
+            showRowMenu(bounds.x + JBUI.scale(8), bounds.y + maxOf(bounds.height / 2, 1))
+        }
+
+        /** The menu acts on this row instead of adding one, so the dialog leaves with that operation. */
+        fun leaveWith(operation: VfoxOperation) {
+            pendingOperation = operation
+            close(OK_EXIT_CODE)
+        }
+
+        fun rowMenuAction() = object : DumbAwareAction(message("manage.dialog.rowActions")) {
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            override fun actionPerformed(e: AnActionEvent) = showSelectedRowMenu()
+        }
+
+        fun rowAction(title: String, icon: Icon? = null, perform: () -> Unit) = object : DumbAwareAction(title, null, icon) {
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            override fun actionPerformed(e: AnActionEvent) = perform()
+        }
+
+        fun pluginToAdd(): String? = when {
+            list.selectedValue?.let { it !in installedIds } == true -> list.selectedValue
+            manualEntry.isSelected -> input.takeIf { isSdkName(it) && it !in installedIds }
+            else -> input.takeIf { it in entries && it !in installedIds }
         }
 
         override fun selectionChanged() {
             super.selectionChanged()
-            if (adding) {
-                if (list.isShowing) loadVisibleVersions()
-            } else {
-                val id = installedPlugin?.name
-                if (id == null) registryLabel.text = message("manage.dialog.registryLoading") else {
-                    updateRegistryLabel(id)
-                    loadVersion(id)
-                }
-            }
+            loadVisibleVersions()
         }
 
-        override fun installedInfoChanged(id: String) { if (!adding && installedId == id) selectionChanged() }
-        override fun createCenterPanel(): JComponent = tabs
-        override fun entryAllowed(entry: String) = isSdkName(entry) && entry !in names
+        override fun catalogRefreshed() {
+            pendingVersions.values.forEach { it.cancel() }
+            pendingVersions.clear()
+            catalogVersions.clear()
+            list.repaint()
+        }
+        override fun entriesFor(loaded: List<String>): List<String> = pluginEntries(loaded, names)
+        override fun entryAllowed(entry: String) = isSdkName(entry)
         override fun matches(entry: String, text: String) = entry.contains(text, ignoreCase = true)
-        fun pluginToAdd(): String? = when {
-            manualEntry.isSelected -> input.takeIf(::entryAllowed)
-            list.selectedValue != null -> list.selectedValue
-            else -> input.takeIf { it in entries && entryAllowed(it) }
-        }
-        override fun validSelection() = if (adding) pluginToAdd() != null else installedId != null
+        override fun validSelection() = pluginToAdd() != null
         override fun readCatalog() = catalog
-        override fun getPreferredFocusedComponent(): JComponent = if (adding) field else plugins
-
-        fun operation(): VfoxOperation = if (adding) VfoxOperation.AddPlugin(checkNotNull(pluginToAdd()))
-            else VfoxOperation.RemovePlugin(checkNotNull(installedId))
+        override fun createCenterPanel(): JComponent = choices
+        fun operation(): VfoxOperation = pendingOperation ?: VfoxOperation.AddPlugin(checkNotNull(pluginToAdd()))
     }
     return if (dialog.showAndGet()) dialog.operation() else null
 }
@@ -154,6 +262,8 @@ internal fun chooseSdkInstall(
         val distribution get() = if (providerRow.isVisible) distributions.selectedItem as JavaDistribution else null
 
         init {
+            catalogLabel.text = message("manage.dialog.installable")
+            catalogLabel.isVisible = true
             plugins.selectedItem = initialSdk?.takeIf { it in names } ?: names.first()
             providerRow.isVisible = sdk == "java"
             onlyLts.isVisible = false
@@ -227,9 +337,14 @@ private fun labeled(text: String, component: JComponent) = JPanel(BorderLayout(J
     add(component)
 }
 
-internal fun <T : Any> catalogRenderer(label: (T) -> Pair<String, String>) = object : ColoredListCellRenderer<T>() {
+internal fun <T : Any> catalogRenderer(icon: ((T) -> Icon?)? = null, label: (T) -> Pair<String, String>) = object : ColoredListCellRenderer<T>() {
     override fun customizeCellRenderer(list: JList<out T>, value: T?, index: Int, selected: Boolean, hasFocus: Boolean) {
         if (value == null) return
+        // Reused cells are cleared before every paint, so the mark is set here rather than kept on the renderer.
+        icon?.invoke(value)?.let {
+            setIcon(it)
+            iconTextGap = JBUI.scale(4)
+        }
         val (name, detail) = label(value)
         append(name)
         if (detail.isNotEmpty()) append(" $detail", if (selected) SimpleTextAttributes.REGULAR_ATTRIBUTES else SimpleTextAttributes.GRAYED_ATTRIBUTES)
@@ -238,7 +353,7 @@ internal fun <T : Any> catalogRenderer(label: (T) -> Pair<String, String>) = obj
 
 private abstract class CatalogDialog<T : Any>(
     project: Project, titleText: String, fieldLabel: String,
-    private val installedNames: List<String>, private val pluginInfo: (String) -> VfoxPlugin,
+    private val installedNames: List<String>, protected val pluginInfo: (String) -> VfoxPlugin,
 ) : DialogWrapper(project) {
     protected val field = JBTextField(28)
     protected val fieldRow = labeled(fieldLabel, field)
@@ -250,8 +365,15 @@ private abstract class CatalogDialog<T : Any>(
     protected val installedPlugin get() = installedInfo[installedId]
     protected open val catalogSourceReady get() = true
     protected val manualEntry = JBCheckBox(message("manage.dialog.manualEntry"))
-    private val status = JBLabel().apply { foreground = JBUI.CurrentTheme.ContextHelp.FOREGROUND }
-    private val scope = CoroutineScope(Dispatchers.EDT + VfoxActionExecutor.plugin.captureContext())
+    protected val status = JBLabel().apply { foreground = JBUI.CurrentTheme.ContextHelp.FOREGROUND }
+    protected val refreshButton = JButton(message("manage.dialog.refresh"), AllIcons.Actions.Refresh).apply {
+        isEnabled = false
+        addActionListener { loadChoices(refresh = true) }
+    }
+    /** Caption above the list, for the page to name what the list holds. */
+    protected val catalogLabel = JBLabel().apply { isVisible = false }
+    private val audit = VfoxActionExecutor.plugin
+    private val scope = CoroutineScope(Dispatchers.EDT + audit.captureContext())
     private var job: Job? = null
     protected var entries = emptyList<T>()
         private set
@@ -259,7 +381,15 @@ private abstract class CatalogDialog<T : Any>(
     private var requestedInstalledInfo = false
 
     protected val choices = JPanel(BorderLayout(0, JBUI.scale(6))).apply {
-        add(fieldRow, BorderLayout.NORTH)
+        add(JPanel(VerticalLayout(JBUI.scale(6))).apply {
+            isOpaque = false
+            add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
+                isOpaque = false
+                add(fieldRow)
+                add(refreshButton, BorderLayout.LINE_END)
+            })
+            add(catalogLabel)
+        }, BorderLayout.NORTH)
         list.visibleRowCount = 8
         list.selectionMode = ListSelectionModel.SINGLE_SELECTION
         list.accessibleContext.accessibleName = message("manage.dialog.suggestions", fieldLabel)
@@ -275,6 +405,7 @@ private abstract class CatalogDialog<T : Any>(
         manualEntry.addItemListener {
             list.isEnabled = !manualEntry.isSelected
             status.isVisible = !manualEntry.isSelected
+            updateRefreshButton()
             list.clearSelection()
             selectionChanged()
         }
@@ -284,7 +415,11 @@ private abstract class CatalogDialog<T : Any>(
         list.addListSelectionListener { if (!it.valueIsAdjusting) selectionChanged() }
         choices.addHierarchyListener { event ->
             if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) {
-                if (choices.isShowing) loadChoices() else job?.cancel()
+                if (choices.isShowing) loadChoices() else {
+                    job?.cancel()
+                    job = null
+                    updateRefreshButton()
+                }
             }
         }
         plugins.renderer = catalogRenderer<String> { id ->
@@ -308,6 +443,9 @@ private abstract class CatalogDialog<T : Any>(
 
     protected open fun installedInfoChanged(id: String) {}
     protected open fun entriesChanged() {}
+    /** Entries beyond the ones the catalog loaded, merged before the list is built. */
+    protected open fun entriesFor(loaded: List<T>): List<T> = loaded
+    protected open fun catalogRefreshed() {}
     protected abstract fun entryAllowed(entry: T): Boolean
     protected abstract fun matches(entry: T, text: String): Boolean
     protected abstract fun validSelection(): Boolean
@@ -315,7 +453,7 @@ private abstract class CatalogDialog<T : Any>(
     protected open fun selectionChanged() { isOKActionEnabled = validSelection() }
     override fun getPreferredFocusedComponent(): JComponent = field
 
-    protected fun <R> loadMetadata(read: () -> R?, show: (R?) -> Unit) {
+    protected fun <R> loadMetadata(read: () -> R?, show: (R?) -> Unit): Job =
         scope.launch(ModalityState.stateForComponent(contentPanel).asContextElement()) {
             val result = try {
                 runInterruptible(metadataIo) { read() }
@@ -326,35 +464,64 @@ private abstract class CatalogDialog<T : Any>(
             }
             show(result)
         }
-    }
 
-    protected fun refreshChoices() {
+    protected fun refreshChoices(selection: T? = null) {
         val text = input
         list.model = DefaultListModel<T>().apply { addAll(entries.filter { entryAllowed(it) && matches(it, text) }) }
+        if (selection != null) list.setSelectedValue(selection, true)
         selectionChanged()
     }
 
-    protected fun loadChoices() {
+    private fun updateRefreshButton() {
+        refreshButton.isEnabled = choices.isShowing && catalogSourceReady && job == null && !manualEntry.isSelected
+    }
+
+    protected fun loadChoices(refresh: Boolean = false) {
         job?.cancel()
-        entries = emptyList()
-        entriesChanged()
-        refreshChoices()
+        job = null
+        refreshButton.isEnabled = false
+        if (!refresh) {
+            entries = emptyList()
+            entriesChanged()
+            refreshChoices()
+        }
         if (!choices.isShowing) return
         status.text = message("manage.dialog.loading")
         if (!catalogSourceReady) return
         val read = readCatalog()
         job = scope.launch(ModalityState.stateForComponent(choices).asContextElement()) {
-            entries = try {
-                runInterruptible(Dispatchers.IO) { read() }.distinct()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
-            }
-            status.text = message(if (entries.isEmpty()) "manage.dialog.manual" else "manage.dialog.pick")
-            entriesChanged()
-            refreshChoices()
+            if (refresh) {
+                audit.runSuspending("refresh catalog", summarize = { it }) { updateChoices(read, refresh) }
+            } else updateChoices(read, refresh)
+            job = null
+            updateRefreshButton()
         }
+    }
+
+    private suspend fun updateChoices(read: () -> List<T>, refresh: Boolean): Outcome {
+        val result = try {
+            Result.success(runInterruptible(Dispatchers.IO) { read() }.distinct())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        val loaded = result.getOrNull()
+        status.text = message(when {
+            loaded == null -> "manage.dialog.loadFailed"
+            loaded.isEmpty() -> "manage.dialog.manual"
+            else -> "manage.dialog.pick"
+        })
+        val selection = list.selectedValue
+        if (refresh) catalogRefreshed()
+        // Entries a page adds itself stay visible even when the catalog could not be read.
+        entries = entriesFor(loaded.orEmpty())
+        entriesChanged()
+        refreshChoices(selection)
+        return result.fold(
+            onSuccess = { Outcome.succeeded("downloaded ${it.size} entries") },
+            onFailure = { Outcome.failed(it.localizedMessage ?: it.javaClass.simpleName) },
+        )
     }
 
     override fun dispose() {

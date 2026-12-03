@@ -41,6 +41,24 @@ data class VfoxSdkVersion(
      * shown beside the link, so both are visible at once.
      */
     val storageHome: String? = null,
+    /**
+     * The support label vfox itself prints beside this release, such as `LTS`, `stable` or
+     * `JavaFX`. Empty when vfox names none, or when its cached version list could not be read.
+     *
+     * `vfox info --json` does not report it, so the scanner takes it from the plugin's cached
+     * version list; see [com.dr5hx.vfox.core.pluginNotes].
+     */
+    val note: String = "",
+    /**
+     * Who built this release, when vfox's plugin names it, such as `Temurin`, `Zulu` or `Liberica`
+     * for a JDK. Empty for an SDK whose releases all come from one place.
+     *
+     * The java plugin is the one that needs it: it offers the same Java version from twenty-odd
+     * distributions, so `21.0.2+13` alone does not say which JDK is installed. The name is read
+     * from the plugin's own release naming and, where that is silent, from the JDK's `release`
+     * file; see [com.dr5hx.vfox.core.jdkVendor] and [com.dr5hx.vfox.core.vendorFromRelease].
+     */
+    val vendor: String = "",
 ) {
     /**
      * Stable identity used for naming SDKs in the IDE, e.g. `vfox-nodejs-24.14.0`.

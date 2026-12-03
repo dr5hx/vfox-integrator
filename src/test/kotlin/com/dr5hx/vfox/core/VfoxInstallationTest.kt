@@ -120,6 +120,20 @@ class VfoxInstallationTest {
         assertEquals(setOf("1.0", "2.0", "3.0"), installation.storedVersions("alias"))
     }
 
+    @Test fun `a plugin refresh runs in the user root keeps installed versions and rejects an unknown plugin`() {
+        val installation = installation()
+        installation.apply(VfoxOperation.UpdatePlugin("demo"), project, emptySet()) { _, directory ->
+            assertEquals(userRoot, directory)
+        }
+        // Refreshing re-reads the plugin definition; it must not disturb the versions it already manages.
+        assertEquals(setOf("1.0"), installation.versions("demo"))
+        assertThrows(IllegalStateException::class.java) {
+            installation.apply(VfoxOperation.UpdatePlugin("absent"), project, emptySet()) { _, _ ->
+                throw AssertionError("a refresh ran for a plugin that is not installed")
+            }
+        }
+    }
+
     @Test fun `software and plugins can be managed even when no versions are installed`() {
         val installation = installation()
         File(shared, "plugin/empty").mkdirs()

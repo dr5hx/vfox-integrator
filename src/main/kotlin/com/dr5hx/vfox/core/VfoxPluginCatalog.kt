@@ -21,7 +21,9 @@ internal class VfoxPluginCatalog(private val runner: VfoxCommandRunner) {
         if (!VfoxManagement.isSdkName(id)) return@optionalMetadata null
         val output = runner.run(listOf("info", id, "--json"), directory.path) ?: return@optionalMetadata null
         val info = Json.parseObject(output)
-        VfoxPlugin(id, text(info, "version"), text(info, "name") ?: id)
+        val plugin = VfoxPlugin(id, text(info, "version"), text(info, "name") ?: id)
+        VfoxLog.query("plugin $id", "installed=${plugin.version ?: "unknown"} name=${plugin.name}")
+        plugin
     } ?: VfoxPlugin(id)
 
     fun registryVersion(id: String, directory: File): String? = optionalMetadata {
@@ -30,7 +32,10 @@ internal class VfoxPluginCatalog(private val runner: VfoxCommandRunner) {
         val output = runner.run(listOf("config", "--list"), directory.path) ?: return@optionalMetadata null
         fun setting(key: String) = output.lineSequence().filter { it.startsWith("$key = ") }
             .singleOrNull()?.substringAfter(" = ")?.trim()
-        val address = setting("registry.address") ?: return@optionalMetadata null
+        val address = setting("registry.address") ?: run {
+            VfoxLog.query("registry $id", "no registry.address in vfox config")
+            return@optionalMetadata null
+        }
         val base = URI.create(address.ifEmpty { "https://version-fox.github.io/vfox-plugins" })
         require(base.scheme in setOf("http", "https") && base.host != null && base.query == null && base.fragment == null)
         val client = HttpClient.newBuilder().connectTimeout(timeout).followRedirects(HttpClient.Redirect.NORMAL)
@@ -43,7 +48,9 @@ internal class VfoxPluginCatalog(private val runner: VfoxCommandRunner) {
             "false" -> Unit // Keep the platform proxy selector.
             else -> return@optionalMetadata null
         }
-        val request = HttpRequest.newBuilder(URI.create("${base.toASCIIString().trimEnd('/')}/$id.json"))
+        val url = "${base.toASCIIString().trimEnd('/')}/$id.json"
+        VfoxLog.query("registry $id", "GET $url")
+        val request = HttpRequest.newBuilder(URI.create(url))
             .timeout(timeout).GET().build()
         client.build().use { http ->
             val deadline = System.nanoTime() + timeout.toNanos()
@@ -61,7 +68,14 @@ internal class VfoxPluginCatalog(private val runner: VfoxCommandRunner) {
                     }
                 }
                 val result = response.get()
-                if (result.statusCode() == 200) text(Json.parseObject(result.body()), "version") else null
+                if (result.statusCode() == 200) {
+                    val version = text(Json.parseObject(result.body()), "version")
+                    VfoxLog.query("registry $id", "GET $url -> 200 version=${version ?: "absent"}")
+                    version
+                } else {
+                    VfoxLog.query("registry $id", "GET $url -> ${result.statusCode()}")
+                    null
+                }
             } finally {
                 response.cancel(true)
             }
@@ -87,7 +101,16 @@ internal class VfoxPluginCatalog(private val runner: VfoxCommandRunner) {
         null
     }
 
-    private companion object {
-        val timeout: Duration = Duration.ofSeconds(5)
+    companion object {
+        private val timeout: Duration = Duration.ofSeconds(5)
+
+        /**
+         * Whether the registry offers a plugin release newer than the installed one.
+         *
+         * A null on either side means that version is unknown — an unreadable local install, or a plugin
+         * the registry does not carry — and unknown must not read as "an update is waiting".
+         */
+        fun updateAvailable(installed: String?, catalog: String?): Boolean =
+            installed != null && catalog != null && VfoxScanner.compareVersions(catalog, installed) > 0
     }
 }

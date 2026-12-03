@@ -99,6 +99,37 @@ class VfoxProjectSdksTest {
         }
     }
 
+    @Test
+    fun `multiple declarations choose a registered Project SDK without affecting dedicated runtimes`() {
+        val dir = createTempDirectory("vfox-psdks-multiple").toFile()
+        try {
+            File(dir, ".tool-versions").writeText("nodejs 22\ngolang 1.24\nkotlin 2.2\npython 3.12\njava 21\n")
+            val installed = listOf(
+                VfoxSdkVersion("nodejs", "22.14.0", home = "/opt/node/22"),
+                VfoxSdkVersion("golang", "1.24.3", home = "/opt/go/1.24"),
+                VfoxSdkVersion("kotlin", "2.2.0", home = "/opt/kotlin/2.2"),
+                VfoxSdkVersion("python", "3.12.9", home = "/opt/python/3.12"),
+                VfoxSdkVersion("java", "21.0.6", home = "/opt/java/21"),
+                VfoxSdkVersion("java", "25.0.1", home = "/opt/java/25"),
+            )
+            val basePath = dir.absolutePath
+            assertEquals("/opt/java/21", VfoxProjectSdks.selectProjectSdk(basePath, installed) { _, home -> home })
+            assertEquals("/opt/python/3.12", VfoxProjectSdks.selectProjectSdk(basePath, installed) { sdk, home ->
+                home.takeUnless { sdk == "java" }
+            })
+            assertEquals("/opt/kotlin/2.2", VfoxProjectSdks.selectProjectSdk(basePath, installed) { sdk, home ->
+                home.takeIf { sdk == "kotlin" }
+            })
+            assertNull(VfoxProjectSdks.selectProjectSdk(basePath, installed) { sdk, home ->
+                home.takeIf { sdk == "nodejs" || sdk == "golang" }
+            })
+            assertEquals("/opt/node/22", VfoxProjectSdks.declaredHome(basePath, "nodejs", installed))
+            assertEquals("/opt/go/1.24", VfoxProjectSdks.declaredHome(basePath, "golang", installed))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /**
      * Creates a directory link at [link] pointing to [target].
      *

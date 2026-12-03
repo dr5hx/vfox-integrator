@@ -2,8 +2,10 @@ package com.dr5hx.vfox.core
 
 import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -112,6 +114,17 @@ class VfoxPluginCatalogTest {
         val catalog = VfoxPluginCatalog { _, _ -> throw CancellationException() }
         assertThrows(CancellationException::class.java) { catalog.installed("demo", temp.root) }
         assertThrows(CancellationException::class.java) { catalog.registryVersion("demo", temp.root) }
+    }
+
+    @Test fun `an update is offered only when both versions are known and the registry is genuinely newer`() {
+        assertTrue(VfoxPluginCatalog.updateAvailable("0.6.6", "0.6.7"))
+        assertFalse(VfoxPluginCatalog.updateAvailable("0.6.6", "0.6.6"))
+        assertFalse(VfoxPluginCatalog.updateAvailable("0.6.7", "0.6.6"))
+        // An unknown local version or a plugin the registry does not carry must never read as "update waiting".
+        assertFalse(VfoxPluginCatalog.updateAvailable(null, "0.6.7"))
+        assertFalse(VfoxPluginCatalog.updateAvailable("0.6.6", null))
+        // Versions compare segment-wise, so a two-digit segment is newer rather than alphabetically earlier.
+        assertTrue(VfoxPluginCatalog.updateAvailable("0.9.0", "0.10.0"))
     }
 
     private fun withServer(test: (HttpServer, String) -> Unit) {

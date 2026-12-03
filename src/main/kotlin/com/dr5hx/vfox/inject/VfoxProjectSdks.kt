@@ -37,13 +37,19 @@ object VfoxProjectSdks {
      * A version file selects the effective installed release. With no declarations the project's
      * `.vfox/sdks` links supply the selections. In either case prefer a matching link as the home.
      */
-    fun declaredHome(basePath: String, sdk: String, installed: List<VfoxSdkVersion>): String? {
+    fun declaredHome(basePath: String, sdk: String, installed: List<VfoxSdkVersion>): String? =
+        declaredHomes(basePath, installed)[sdk]
+
+    private fun declaredHomes(basePath: String, installed: List<VfoxSdkVersion>): Map<String, String> {
         val resolver = VfoxProjectResolver()
         val links = resolver.projectCandidates(basePath, installed)
-        val version = resolver.projectSelections(basePath, installed, links)
-            .firstOrNull { it.sdk == sdk }?.effectiveVersion ?: return null
-        return links.firstOrNull { it.sdk == sdk && it.version == version }?.home
-            ?: installed.firstOrNull { it.sdk == sdk && it.version == version }?.home
+        return resolver.projectSelections(basePath, installed, links).distinctBy { it.sdk }.mapNotNull { selection ->
+            val sdk = selection.sdk
+            val version = selection.effectiveVersion
+            val home = links.firstOrNull { it.sdk == sdk && it.version == version }?.home
+                ?: installed.firstOrNull { it.sdk == sdk && it.version == version }?.home
+            home?.let { sdk to it }
+        }.toMap()
     }
 
     /** [declaredHome] against the versions the last scan found. */
@@ -58,10 +64,8 @@ object VfoxProjectSdks {
      * SDK kind simply skips it. A kind the project declares but which was never registered (the user
      * turned it off) is skipped too, rather than having an unregistered home written into the project.
      */
-    fun projectSdkFor(basePath: String): Sdk? {
-        val installed = VfoxService.getInstance().versions()
-        for (sdkName in PROJECT_SDK_PRIORITY) {
-            val home = declaredHome(basePath, sdkName, installed) ?: continue
+    fun projectSdkFor(basePath: String): Sdk? =
+        selectProjectSdk(basePath, VfoxService.getInstance().versions()) { sdkName, home ->
             val registered = ReadAction.compute<List<Pair<Sdk, String>>, RuntimeException> {
                 val type = SdkTypeInjector.resolve(simpleTypeNames(sdkName)) ?: return@compute emptyList()
                 ProjectJdkTable.getInstance().getSdksOfType(type).mapNotNull { sdk ->
@@ -69,9 +73,18 @@ object VfoxProjectSdks {
                 }
             }
             val canonicalHome = VfoxPathUtil.canonical(home)
-            registered.firstOrNull { VfoxPathUtil.canonical(it.second) == canonicalHome }?.let { return it.first }
+            registered.firstOrNull { VfoxPathUtil.canonical(it.second) == canonicalHome }?.first
         }
-        return null
+
+    internal fun <T : Any> selectProjectSdk(
+        basePath: String,
+        installed: List<VfoxSdkVersion>,
+        findRegistered: (sdk: String, home: String) -> T?,
+    ): T? {
+        val homes = declaredHomes(basePath, installed)
+        return PROJECT_SDK_PRIORITY.firstNotNullOfOrNull { sdk ->
+            homes[sdk]?.let { findRegistered(sdk, it) }
+        }
     }
 
     /** The simple class names of the `SdkType`s the catalogue gives [plugin], best first. */

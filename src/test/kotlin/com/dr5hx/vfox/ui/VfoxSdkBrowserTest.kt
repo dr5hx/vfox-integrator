@@ -116,6 +116,41 @@ class VfoxSdkBrowserTest : BasePlatformTestCase() {
         assertEquals("Java", tree.selectionPath!!.lastPathComponent.toString())
     }
 
+    fun testVersionRowShowsTheTagVfoxNamesForTheRelease() {
+        val browser = VfoxSdkBrowser()
+        val lts = current.copy(version = "20.20.2", note = "LTS")
+        val plain = current.copy(version = "21.0.2", note = "")
+        browser.update(listOf(lts, plain), emptyList())
+        val tree = browser.tree
+        val family = (tree.model.root as DefaultMutableTreeNode).firstChild as DefaultMutableTreeNode
+        val nodes = (0 until family.childCount).map { family.getChildAt(it) as DefaultMutableTreeNode }
+        fun node(version: String) = nodes.single { (it.userObject as VfoxSdkVersion).version == version }
+        assertEquals("20.20.2   LTS", row(tree, node("20.20.2")).getCharSequence(false).toString())
+        // The tag reaches a screen reader too, which the icon's own name cannot do.
+        assertTrue(rowName(tree, node("20.20.2")).contains("LTS"))
+        assertEquals("21.0.2", row(tree, node("21.0.2")).getCharSequence(false).toString())
+        assertFalse(rowName(tree, node("21.0.2")).contains("LTS"))
+    }
+
+    fun testVersionRowNamesTheVendorBeforeTheSupportLabel() {
+        val browser = VfoxSdkBrowser()
+        val temurin = VfoxSdkVersion("java", "21.0.2+13-tem", "/store/java21", vendor = "Temurin", note = "LTS")
+        val open = VfoxSdkVersion("java", "17.0.2+8", "/store/java17", vendor = "OpenJDK")
+        val plain = VfoxSdkVersion("nodejs", "22", "/store/node22")
+        browser.update(listOf(temurin, open, plain), emptyList())
+        val tree = browser.tree
+        val root = tree.model.root as DefaultMutableTreeNode
+        val nodes = (0 until root.childCount).flatMap { family ->
+            val node = root.getChildAt(family) as DefaultMutableTreeNode
+            (0 until node.childCount).map { node.getChildAt(it) as DefaultMutableTreeNode }
+        }
+        fun node(version: String) = nodes.single { (it.userObject as VfoxSdkVersion).version == version }
+        assertEquals("21.0.2+13-tem   Temurin   LTS", row(tree, node("21.0.2+13-tem")).getCharSequence(false).toString())
+        assertEquals("17.0.2+8   OpenJDK", row(tree, node("17.0.2+8")).getCharSequence(false).toString())
+        // An SDK whose releases all come from one place gains nothing.
+        assertEquals("22", row(tree, node("22")).getCharSequence(false).toString())
+    }
+
     fun testContextRowUsesFullWidthAndRejectsBlankOrOutsideCoordinates() {
         val browser = VfoxSdkBrowser()
         browser.update(listOf(current, requested), requirements)

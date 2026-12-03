@@ -23,6 +23,7 @@ class VfoxManagementTest {
     @Test
     fun `installation and plugin commands pass individual arguments`() {
         assertEquals(listOf("add", "dotnet-core"), VfoxManagement.command(VfoxOperation.AddPlugin("dotnet-core")))
+        assertEquals(listOf("update", "java"), VfoxManagement.command(VfoxOperation.UpdatePlugin("java")))
         assertEquals(listOf("remove", "--yes", "java"), VfoxManagement.command(VfoxOperation.RemovePlugin("java")))
         assertEquals(listOf("install", "--yes", "java@8.0.342+7"), VfoxManagement.command(VfoxOperation.Install("java", "8.0.342+7")))
         assertEquals(listOf("uninstall", "java@local-jdk"), VfoxManagement.command(VfoxOperation.Uninstall("java", "local-jdk")))
@@ -32,6 +33,7 @@ class VfoxManagementTest {
     fun `rejects paths lists options and shell expansions in either field`() {
         for (unsafe in listOf("", "../java", "a\\b", "--all", "a,b", "a b", "a@b", "a\nb", "x&y", "%PATH%", "!var!", "x|y", "x;y", "a^b", "a\"b", "$(x)", "x>y")) {
             assertThrows(unsafe, IllegalArgumentException::class.java) { VfoxManagement.command(VfoxOperation.AddPlugin(unsafe)) }
+            assertThrows(unsafe, IllegalArgumentException::class.java) { VfoxManagement.command(VfoxOperation.UpdatePlugin(unsafe)) }
             assertThrows(unsafe, IllegalArgumentException::class.java) { VfoxManagement.command(VfoxOperation.Install("java", unsafe)) }
         }
     }

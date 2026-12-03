@@ -8,10 +8,18 @@
 
     <description><![CDATA[
         Manage <a href="https://vfox.dev">vfox</a> SDKs from your JetBrains IDE. The vfox tool
-        window shows which versions are active globally and in the current project.
+        window shows which versions are active globally and in the current project, each with the
+        label vfox gives it (<code>LTS</code>, <code>stable</code> and the like) and, for Java, the
+        vendor that built it (<code>Temurin</code>, <code>Zulu</code>, <code>Liberica</code> and the
+        like).
         <ul>
-            <li>Set or clear either selection, install or uninstall an SDK version, and add or remove
-                vfox plugins. Before a plugin is removed, review the versions that will be removed with it.</li>
+            <li>Set or clear either selection, install or uninstall an SDK version, and add, refresh
+                or remove vfox plugins. The plugin page lists every manager in one place: installed
+                plugins come first, checked and naming their installed release next to the registry's
+                newer one, and right-clicking a
+                row offers what that row can do. Refreshing
+                re-reads a plugin's definition without touching the SDK versions it already manages.
+                Before a plugin is removed, review the versions that will be removed with it.</li>
             <li>Offers each installed
                 version as an IDE SDK where the IDE models one (Java, Kotlin, Python, Go, Node.js),
                 wires the build tools (Maven, Gradle), and puts the rest — Rust, Ruby, Deno, Zig,

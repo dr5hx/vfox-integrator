@@ -77,7 +77,7 @@ internal fun checkManagedLinks(
         is VfoxOperation.Select -> operation.expectedDeclaration
         is VfoxOperation.Uninstall -> globalSelection?.takeIf { it == operation.version } ?: return
         is VfoxOperation.RemovePlugin -> globalSelection ?: return
-        is VfoxOperation.Install, is VfoxOperation.AddPlugin -> return
+        is VfoxOperation.Install, is VfoxOperation.AddPlugin, is VfoxOperation.UpdatePlugin -> return
     }
     val links = if (operation is VfoxOperation.Select && operation.scope == VfoxScope.PROJECT) {
         scopeDirectory.toPath().resolve(".vfox/sdks")

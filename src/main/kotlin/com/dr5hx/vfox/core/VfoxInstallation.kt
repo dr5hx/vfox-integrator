@@ -66,6 +66,8 @@ internal class VfoxInstallation(
             is VfoxOperation.Uninstall -> operation.version in installed
             is VfoxOperation.Install -> sdk in plugins() && operation.version !in installed
             is VfoxOperation.AddPlugin -> sdk !in plugins()
+            // Only an installed plugin can be refreshed; vfox refuses one it does not know.
+            is VfoxOperation.UpdatePlugin -> sdk in plugins()
         }
         check(valid) { message("manage.changed", sdk) }
         checkManagedLinks(operation, scopeRoot, userRoot, locator.locateSdkRoot(sharedRoot), selected(userRoot, sdk))
@@ -76,6 +78,11 @@ internal class VfoxInstallation(
             is VfoxOperation.Uninstall -> operation.version !in storedVersions(sdk)
             is VfoxOperation.Install -> versions(sdk).let { operation.version in it || (it - installed).isNotEmpty() }
             is VfoxOperation.AddPlugin -> sdk in plugins()
+            // A refresh either moves the plugin to a newer release or reports it already current, and both
+            // leave the plugin directory in place. The new version string is not a trustworthy check: it
+            // comes from an unauthenticated registry, so a registry lagging behind a hand-copied plugin
+            // would report a successful update as unverified.
+            is VfoxOperation.UpdatePlugin -> sdk in plugins()
         }
         check(applied) { message("manage.unverified", sdk) }
     }

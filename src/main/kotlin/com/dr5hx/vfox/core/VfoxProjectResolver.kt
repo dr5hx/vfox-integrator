@@ -278,6 +278,8 @@ class VfoxProjectResolver(
                 scope = VfoxScope.PROJECT,
                 projectDir = projectDir,
                 storageHome = link.targetPath,
+                note = stored?.note.orEmpty(),
+                vendor = stored?.vendor.orEmpty(),
             )
         }
     }

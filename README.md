@@ -89,22 +89,34 @@ versions require the executable. These management actions have been tested with 
    choose which SDK kinds to register, and enable the build-tool integrations you want.
 2. In the **vfox** tool window, expand an SDK or type a version to find it. A globe beside the version
    means it is active globally. A plain folder means it is active in this project. A globe sharing the
-   folder’s outline means the same version is active in both scopes. Hover over a version to read its scope and SDK home path.
+   folder’s outline means the same version is active in both scopes. Where vfox labels a release —
+   **LTS**, **stable**, **JavaFX** and the like — the label follows the version number. Hover over a
+   version to read its scope and SDK home path.
    **Project declaration** identifies a match from a parent project, a version range, a legacy file or a link.
    **Global declaration** marks the installed match for a global prefix such as `22`.
+   A Java version also names its vendor there — `Temurin`, `Zulu`, `Liberica`, `Corretto` and the like,
+   taken from the release name — so the builds of one Java version stay apart. A name with no
+   distribution suffix is the OpenJDK build.
 3. Right-click a version, or select it with the keyboard and press **Shift+F10**. **Use in this project**
    and **Use globally** act on that version. An active scope offers **Clear** in the same place. The menu
    also lets you copy its path or uninstall that version. The same scope controls appear in the version
    details. Clearing a project selection restores the applicable fallback, including the global version.
    Select an SDK family to see its project and global selections. Click a version there to jump to it,
    or right-click the family to install another version of that SDK.
-4. Open **+ → Manage vfox plugins…** to add or remove an SDK manager. Choose **+ → Install SDK version…**
-   to download a version for an installed plugin. For Java, choose the JDK distribution before selecting a
-   release. The list shows support notes such as LTS and lets you filter to LTS releases when available.
-   To install a version missing from the list, select **Enter manually** and type it for the chosen
-   distribution. The plugin selectors show the installed plugin version, and the add list shows versions
-   from your configured vfox registry.
-   Removing a plugin shows the affected versions for confirmation.
+4. Open **+ → Manage vfox plugins…** to add, refresh or remove an SDK manager. The one list holds every
+   plugin you can manage: installed ones come first with a check mark, the release installed here and the
+   registry's version when it is genuinely newer. The catalog entries below show the versions your
+   registry advertises. Type in the field to narrow the list, then select a row and press
+   **Add Plugin** to install one, or right-click a row (or press **Shift+F10**) for that row's actions —
+   **Update plugin** and **Remove plugin** on an installed manager, **Install plugin** on anything else.
+   Removal shows the affected versions for confirmation. Refreshing re-reads the plugin definition and
+   keeps the SDK versions it already manages — you can also right-click an SDK family and choose
+   **Update vfox plugin**.
+   Choose **+ → Install SDK version…** to download a version for an installed plugin. For Java, choose the
+   JDK distribution before selecting a release. The list shows support notes such as LTS and lets you
+   filter to LTS releases when available. To install a version missing from the list, select **Enter
+   manually** and type it for the chosen distribution. The plugin selectors show the installed plugin
+   version, and the add list shows versions from your configured vfox registry.
 5. Management actions use the configured vfox executable and refresh open tool windows on completion.
    The refresh icon rescans manually. **More actions** contains **Register SDKs in IDE**, **Scan details** and **Open log**.
 
@@ -131,18 +143,20 @@ Two things tell you what the plugin saw, and both are on by default:
 | Log file | Scan results, user operation outcomes and related vfox command output | `<IDE log dir>/vfox-integrator.log` |
 
 The log is separate from `idea.log` on purpose — it is small, it is never rotated mid-diagnosis, and
-it holds only vfox's own output, which makes "it stopped finding Java" answerable at a glance. Its
+it holds only this plugin's diagnostics and related vfox output. Its
 path is shown on the settings page and *Open Log* in the tool window opens it in an editor.
 
 It records enough to reproduce a problem without re-running anything by hand:
 
 ```
-[action=18c84082fd2a-4] op: install SDK java  started
-[action=18c84082fd2a-5 parent=18c84082fd2a-4] op: install java@21.0.2+13-tem  started
-[action=18c84082fd2a-5] cmd: vfox install --yes java@21.0.2+13-tem  in C:/Users/me/.version-fox
-[action=18c84082fd2a-5] cmd: vfox install --yes java@21.0.2+13-tem -> exit 0 in 412ms  Installed java@21.0.2+13-tem
-[action=18c84082fd2a-5 parent=18c84082fd2a-4] op: install java@21.0.2+13-tem  succeeded in 480ms
-[action=18c84082fd2a-4] op: install SDK java  succeeded in 2650ms  install java@21.0.2+13-tem
+scan: 5 SDK(s), 14 version(s), home=C:/Users/me/.version-fox, sdkRoot=...
+  java       21.0.2+13-tem  active  .../java-21.0.2+13-tem  vendor=Temurin  note=LTS  vars=JAVA_HOME
+[action=18c84082fd2a-4] op: manage plugins  started
+[action=18c84082fd2a-5 parent=18c84082fd2a-4] op: update-plugin java  started
+[action=18c84082fd2a-5] cmd: vfox update java  in C:/Users/me/.version-fox
+[action=18c84082fd2a-5] cmd: vfox update java -> exit 0 in 412ms  Update java plugin successfully! version: 0.6.6
+[action=18c84082fd2a-5 parent=18c84082fd2a-4] op: update-plugin java  succeeded in 480ms
+[action=18c84082fd2a-4] op: manage plugins  succeeded in 2650ms  update-plugin java
 ```
 
 The action executor records the elapsed time and outcome of an operation. The action ID follows its
@@ -201,26 +215,21 @@ stable, so the newest-first version order is kept inside each group.
 
 ### What a project declares
 
-The IDE's SDK settings default to whatever was chosen before — often the machine-wide one — so a
-project whose `.vfox.toml` says `nodejs = "18.20.8"` or `java = "11"` still runs on the global
-Node and another JDK, even though the right ones are registered and selectable. Settings → Tools →
-vfox SDKs has an option, **off by default**, that sets each project's own IDE SDKs to the versions
-it declares in vfox:
+By default, the plugin sets the project's IDE SDKs to the versions it declares in vfox when you
+open it, rescan, or select a version for the project in the tool window. Turn off **Use the SDK
+versions declared by each project** under **Settings → Tools → vfox SDKs** to keep SDKs selectable
+without changing the project's settings.
 
 | What the project declares | What is set |
 |---|---|
-| `java` (or `kotlin` / `python`) | the project's **project SDK** |
+| `java`, `python` or `kotlin` | **Project Structure → Project → SDK**, where supported by the IDE |
 | `nodejs` | the project's **Node.js interpreter** |
 | `golang` | the project's **Go SDK** |
 
-Whatever the project declares wins, and nothing is written for an SDK it does not declare, or when
-it already uses the right one. The value written is the project's own `.vfox/sdks/<sdk>` link when
-it has one (that is the path the IDE records), else the declared version bound to the installed
-release — the same resolution the tool window shows.
-
-It is the only integration that writes a project's own configuration, which is why it is opt-in;
-every other integration only offers candidates. A project that declares several of these has its
-project-SDK slot given to Java first, then Python, then Kotlin, since there is only one such slot.
+Only versions selected for the project are considered, not inherited vfox global versions.
+The Project SDK has one slot, so the plugin picks the first declared version it can find in the
+IDE's SDK table, in the order Java, Python, Kotlin. Node.js and Go are set independently in their
+own project settings. If nothing matches or the correct SDK is already selected, nothing is changed.
 
 Resolution is what makes the build-tool integrations work: Maven's home, Gradle's JVM and the
 terminal environment bind the *resolved* version, so a declaration that does not match an install

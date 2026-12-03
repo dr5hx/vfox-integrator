@@ -5,6 +5,10 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.util.ui.UIUtil
 
 class VfoxSettingsConfigurableTest : BasePlatformTestCase() {
+    fun testProjectSdkSynchronizationIsEnabledByDefault() {
+        assertTrue(VfoxSettings.State().applyProjectSdkDefaults)
+    }
+
     fun testResetAndApplyPreserveTheChoiceBetweenAnExplicitExecutableAndAutoDetection() {
         val state = VfoxSettings.getInstance().state
         val previous = state.vfoxExecutable

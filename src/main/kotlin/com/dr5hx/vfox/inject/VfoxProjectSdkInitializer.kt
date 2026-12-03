@@ -5,6 +5,7 @@ import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.ProjectJdkTable
+import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.roots.ProjectRootManager
 
 /**
@@ -21,8 +22,8 @@ import com.intellij.openapi.roots.ProjectRootManager
  * has no such kind, and the write is [ProjectRootManager.setProjectSdk]. Nothing is written when the
  * project declares no SDK this product knows, or when the project already has it.
  *
- * Gated behind the *Set each project's IDE SDKs* setting (off by default), since it is one of the
- * integrations that writes a project's own configuration rather than only offering candidates.
+ * The *Use the SDK versions declared by each project* setting can disable this write while still
+ * allowing SDKs to be registered as candidates.
  */
 class VfoxProjectSdkInitializer : VfoxProjectInitializer {
 
@@ -38,16 +39,18 @@ class VfoxProjectSdkInitializer : VfoxProjectInitializer {
         } ?: return
 
         // Resolve links off the EDT so a project-local link counts as the same SDK home.
-        val (current, target) = ReadAction.compute<Pair<String?, String?>?, RuntimeException> {
+        val (current, currentHome, targetHome) = ReadAction.compute<Triple<Sdk?, String?, String?>?, RuntimeException> {
             if (project.isDisposed) return@compute null
-            ProjectRootManager.getInstance(project).projectSdk?.homePath to wanted.homePath
+            val sdk = ProjectRootManager.getInstance(project).projectSdk
+            Triple(sdk, sdk?.homePath, wanted.homePath)
         } ?: return
-        if (VfoxPathUtil.sameRealPath(current, target)) return
+        if (current?.sdkType == wanted.sdkType && VfoxPathUtil.sameRealPath(currentHome, targetHome)) return
 
         try {
             project.writeSdkDefault {
                 val rootManager = ProjectRootManager.getInstance(project)
-                if (rootManager.projectSdk?.homePath != current || wanted.homePath != target) return@writeSdkDefault
+                if (rootManager.projectSdk !== current || current?.homePath != currentHome ||
+                    wanted.homePath != targetHome) return@writeSdkDefault
                 if (wanted !in ProjectJdkTable.getInstance().allJdks) return@writeSdkDefault
                 rootManager.setProjectSdk(wanted)
                 thisLogger().info("vfox: set the project SDK to ${wanted.name}")

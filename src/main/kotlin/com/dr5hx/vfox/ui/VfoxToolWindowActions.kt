@@ -44,6 +44,11 @@ internal class VfoxToolWindowActions(
 
     fun uninstall(sdk: String, version: String) = start("uninstall $sdk@$version") { _, _ -> VfoxOperation.Uninstall(sdk, version) }
 
+    /** Refresh one installed plugin's definition. Installed SDK versions stay where they are. */
+    fun updatePlugin(sdk: String) = start("update-plugin $sdk", Outcome.skipped("plugin not installed")) { installation, _ ->
+        withContext(Dispatchers.IO) { installation.plugins() }.takeIf { sdk in it }?.let { VfoxOperation.UpdatePlugin(sdk) }
+    }
+
     fun plugins() = start("manage plugins") { installation, cli ->
         val plugins = withContext(Dispatchers.IO) { installation.plugins() }
         pluginChooser(installation, cli, plugins)
@@ -123,6 +128,7 @@ internal class VfoxToolWindowActions(
     private fun confirm(operation: VfoxOperation, versions: Set<String>): Boolean {
         val (title, description) = when (operation) {
             is VfoxOperation.Uninstall -> message("manage.uninstall") to message("manage.confirmVersion", operation.sdk, operation.version)
+            is VfoxOperation.UpdatePlugin -> message("manage.updatePlugin") to message("manage.confirmUpdate", operation.sdk)
             is VfoxOperation.RemovePlugin -> message("manage.removePlugin") to if (versions.isEmpty()) {
                 message("manage.confirmEmptyPlugin", operation.sdk)
             } else message("manage.confirmPlugin", operation.sdk, versions.size, versions.joinToString(", "))
@@ -172,6 +178,7 @@ internal class VfoxToolWindowActions(
         is VfoxOperation.Install -> message("manage.progress.install", "$sdk@$version")
         is VfoxOperation.Uninstall -> message("manage.progress.uninstall", "$sdk@$version")
         is VfoxOperation.AddPlugin -> message("manage.progress.add", sdk)
+        is VfoxOperation.UpdatePlugin -> message("manage.progress.update", sdk)
         is VfoxOperation.RemovePlugin -> message("manage.progress.remove", sdk)
     }
 

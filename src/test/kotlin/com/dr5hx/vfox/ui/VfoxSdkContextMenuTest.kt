@@ -20,11 +20,12 @@ class VfoxSdkContextMenuTest : BasePlatformTestCase() {
     private val newer = VfoxSdkVersion("maven", "3.9.9", "/store/3.9.9")
     private val operations = mutableListOf<VfoxOperation>()
     private val installs = mutableListOf<String>()
+    private val pluginUpdates = mutableListOf<String>()
     private val browser by lazy { VfoxSdkBrowser() }
     private var busy = false
     private val menu by lazy {
         VfoxSdkContextMenu(browser, { busy }, { operations.add(it) }, { installs.add(it) },
-            { sdk, version -> operations.add(VfoxOperation.Uninstall(sdk, version)) })
+            { sdk, version -> operations.add(VfoxOperation.Uninstall(sdk, version)) }, { pluginUpdates.add(it) })
     }
 
     fun testVersionMenuOnlyActsOnTheRequestedVersionAndScope() {
@@ -74,9 +75,13 @@ class VfoxSdkContextMenuTest : BasePlatformTestCase() {
         val family = tree.selectionPath!!.parentPath
         tree.selectionPath = family
         val items = menuItems()
-        assertEquals(listOf(message("context.install", "Maven"), message("context.collapse")), items.keys.toList())
+        assertEquals(listOf(message("context.install", "Maven"), message("context.updatePlugin"),
+            message("context.collapse")), items.keys.toList())
         items.values.first().let { it.actionPerformed(event(it)) }
         assertEquals(listOf("maven"), installs)
+        val refresh = items.getValue(message("context.updatePlugin"))
+        refresh.actionPerformed(event(refresh))
+        assertEquals(listOf("maven"), pluginUpdates)
         items.values.last().let { it.actionPerformed(event(it)) }
         assertFalse(tree.isExpanded(family))
         assertTrue(menuItems().containsKey(message("context.expand")))

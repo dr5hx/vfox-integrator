@@ -161,6 +161,22 @@ class VfoxLogTest {
     }
 
     @Test
+    fun `line carries the label and vendor the scan resolved`() {
+        val line = VfoxLog.versionLine(
+            VfoxSdkVersion(sdk = "java", version = "21.0.2+13-tem", home = "/opt/jdk", vendor = "Temurin", note = "LTS"),
+        )
+        assertTrue("should name the vendor: $line", line.contains("vendor=Temurin"))
+        assertTrue("should name the label: $line", line.contains("note=LTS"))
+    }
+
+    @Test
+    fun `line stays quiet about a label and vendor it does not have`() {
+        val line = VfoxLog.versionLine(VfoxSdkVersion(sdk = "nodejs", version = "22", home = "/opt/node"))
+        assertTrue("no vendor field when unknown: $line", !line.contains("vendor="))
+        assertTrue("no note field when unknown: $line", !line.contains("note="))
+    }
+
+    @Test
     fun `command line names the vfox call and where it runs`() {
         val line = VfoxLog.commandLine(listOf("update", "java"), "D:/work")
         assertEquals("cmd: vfox update java  in D:/work", line)
@@ -198,6 +214,7 @@ class VfoxLogTest {
         assertEquals("install java@21.0.2", VfoxLog.describe(VfoxOperation.Install("java", "21.0.2")))
         assertEquals("uninstall java@21.0.2", VfoxLog.describe(VfoxOperation.Uninstall("java", "21.0.2")))
         assertEquals("add-plugin dart", VfoxLog.describe(VfoxOperation.AddPlugin("dart")))
+        assertEquals("update-plugin java", VfoxLog.describe(VfoxOperation.UpdatePlugin("java")))
         assertEquals("remove-plugin bun", VfoxLog.describe(VfoxOperation.RemovePlugin("bun")))
         val select = VfoxLog.describe(
             VfoxOperation.Select("java", "21.0.2", VfoxScope.PROJECT, activate = true, expectedDeclaration = "21"),
