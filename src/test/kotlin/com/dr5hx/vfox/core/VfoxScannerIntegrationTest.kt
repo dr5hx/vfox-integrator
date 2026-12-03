@@ -243,6 +243,6 @@ class VfoxScannerIntegrationTest {
 
     private companion object {
         /** One scan shared by every test in this class; a scan spawns a process per version. */
-        val sharedScan: VfoxScan by lazy { VfoxScanner().scan() }
+        val sharedScan: VfoxScan by lazy { kotlinx.coroutines.runBlocking { VfoxScanner().scan() } }
     }
 }

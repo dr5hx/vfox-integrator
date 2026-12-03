@@ -3,6 +3,7 @@ package com.dr5hx.vfox.inject
 import com.dr5hx.vfox.settings.VfoxSettings
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.thisLogger
+import kotlinx.coroutines.CancellationException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.ProjectJdkTable
 import com.intellij.openapi.projectRoots.Sdk
@@ -27,22 +28,23 @@ import com.intellij.openapi.roots.ProjectRootManager
  */
 class VfoxProjectSdkInitializer : VfoxProjectInitializer {
 
-    override fun apply(project: Project) {
+    override suspend fun apply(project: Project, declaredHomes: Map<String, String>) {
         if (project.isDisposed || !VfoxSettings.getInstance().applyProjectSdkDefaults) return
-        val basePath = project.basePath ?: return
 
-        val wanted = try {
-            VfoxProjectSdks.projectSdkFor(basePath)
+        val (wanted, targetHome) = try {
+            VfoxProjectSdks.projectSdkFor(declaredHomes)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             thisLogger().debug("vfox: could not resolve the project's SDK", e)
             return
         } ?: return
 
         // Resolve links off the EDT so a project-local link counts as the same SDK home.
-        val (current, currentHome, targetHome) = ReadAction.compute<Triple<Sdk?, String?, String?>?, RuntimeException> {
+        val (current, currentHome) = ReadAction.compute<Pair<Sdk?, String?>?, RuntimeException> {
             if (project.isDisposed) return@compute null
             val sdk = ProjectRootManager.getInstance(project).projectSdk
-            Triple(sdk, sdk?.homePath, wanted.homePath)
+            sdk to sdk?.homePath
         } ?: return
         if (current?.sdkType == wanted.sdkType && VfoxPathUtil.sameRealPath(currentHome, targetHome)) return
 
@@ -55,6 +57,8 @@ class VfoxProjectSdkInitializer : VfoxProjectInitializer {
                 rootManager.setProjectSdk(wanted)
                 thisLogger().info("vfox: set the project SDK to ${wanted.name}")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             thisLogger().debug("vfox: could not set the project SDK", e)
         }

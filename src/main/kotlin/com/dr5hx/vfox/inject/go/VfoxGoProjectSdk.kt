@@ -2,12 +2,12 @@ package com.dr5hx.vfox.inject.go
 
 import com.dr5hx.vfox.inject.VfoxPathUtil
 import com.dr5hx.vfox.inject.VfoxProjectInitializer
-import com.dr5hx.vfox.inject.VfoxProjectSdks
 import com.dr5hx.vfox.inject.writeSdkDefault
 import com.dr5hx.vfox.settings.VfoxSettings
 import com.goide.sdk.GoSdkService
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.thisLogger
+import kotlinx.coroutines.CancellationException
 import com.intellij.openapi.project.Project
 
 /**
@@ -24,16 +24,9 @@ import com.intellij.openapi.project.Project
  */
 class VfoxGoProjectSdk : VfoxProjectInitializer {
 
-    override fun apply(project: Project) {
+    override suspend fun apply(project: Project, declaredHomes: Map<String, String>) {
         if (project.isDisposed || !VfoxSettings.getInstance().applyProjectSdkDefaults) return
-        val basePath = project.basePath ?: return
-
-        val home = try {
-            VfoxProjectSdks.declaredHome(basePath, GO_SDK)
-        } catch (e: Exception) {
-            thisLogger().debug("vfox: could not resolve the project's Go SDK", e)
-            return
-        } ?: return
+        val home = declaredHomes[GO_SDK] ?: return
 
         val current = ReadAction.compute<String?, RuntimeException> {
             if (project.isDisposed) null else GoSdkService.getInstance(project).getSdk(null)?.homePath
@@ -45,9 +38,13 @@ class VfoxGoProjectSdk : VfoxProjectInitializer {
                 // setSdkHomePath writes the project-level GOROOT directly, which is what the
                 // Settings → Go → GOROOT field reads; constructing a GoSdk would go through the
                 // same path with more to go wrong.
-                GoSdkService.getInstance(project).setSdkHomePath(home)
+                val service = GoSdkService.getInstance(project)
+                if (service.getSdk(null)?.homePath != current) return@writeSdkDefault
+                service.setSdkHomePath(home)
                 thisLogger().info("vfox: set the project's Go SDK to $home")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             thisLogger().debug("vfox: could not set the project's Go SDK", e)
         }

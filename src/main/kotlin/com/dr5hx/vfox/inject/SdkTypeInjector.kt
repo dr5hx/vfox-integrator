@@ -1,7 +1,14 @@
 package com.dr5hx.vfox.inject
 
 import com.dr5hx.vfox.model.VfoxSdkVersion
-import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.projectRoots.Sdk
+import kotlinx.coroutines.NonCancellable
+import com.intellij.openapi.projectRoots.ProjectJdkTable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.intellij.openapi.projectRoots.SdkType
 
 /**
@@ -31,27 +38,36 @@ class SdkTypeInjector(
      */
     val isAvailable: Boolean get() = resolve(typeSimpleNames) != null
 
-    override fun register(version: VfoxSdkVersion): InjectResult {
+    override suspend fun register(version: VfoxSdkVersion): InjectResult {
         val type = resolve(typeSimpleNames) ?: return InjectResult.SKIPPED
-        val home = SdkTableHelper.resolveHome(version) ?: run {
-            thisLogger().debug("Skipping ${version.displayName}: home not resolvable")
-            return InjectResult.SKIPPED
+        val home = SdkTableHelper.resolveHome(version) ?: return InjectResult.SKIPPED
+        var pending: Sdk? = null
+        try {
+            return registerHome(home, registeredHomes = {
+                ProjectJdkTable.getInstance().getSdksOfType(type).mapNotNull { it.homePath }
+            }) {
+                // Existing candidates never run an interpreter/JDK probe or set up roots again.
+                if (!type.isValidSdkHome(home)) return@registerHome null
+                val versionString = type.getVersionString(home)
+                val sdk = withContext(Dispatchers.EDT) {
+                    SdkTableHelper.createSdk(type, version.displayName, home, versionString).also { pending = it }
+                }
+                // JavaSdkImpl discovers roots on the calling thread and marshals its own model write.
+                // Other products' SdkTypes don't promise that; preserve the platform's generic add-SDK flow.
+                if (type.javaClass.name == "com.intellij.openapi.projectRoots.impl.JavaSdkImpl") type.setupSdkPaths(sdk)
+                else withContext(Dispatchers.EDT) { type.setupSdkPaths(sdk) }
+                val add: () -> Unit = {
+                    ProjectJdkTable.getInstance().addJdk(sdk)
+                    pending = null // Ownership transferred to the SDK table.
+                }
+                add
+            }
+        } finally {
+            // Cancellation, failed setup, or a concurrent registration can leave a prepared SDK unowned.
+            (pending as? Disposable)?.let { orphan ->
+                withContext(NonCancellable + Dispatchers.EDT) { Disposer.dispose(orphan) }
+            }
         }
-        if (!type.isValidSdkHome(home)) {
-            thisLogger().debug("Skipping ${version.displayName}: $home is not a valid ${type.name} home")
-            return InjectResult.SKIPPED
-        }
-
-        val existing = SdkTableHelper.findByHome(type, home)
-        if (existing != null) return InjectResult.ALREADY_PRESENT
-
-        val versionString = runCatching { type.getVersionString(home) }.getOrNull()
-        val sdk = SdkTableHelper.createSdk(type, version.displayName, home, versionString)
-        // Some types (Python) populate roots/flavour data in setupSdkPaths, exactly as their own
-        // add-SDK flow does; running it keeps a vfox-added SDK identical to a hand-added one.
-        runCatching { type.setupSdkPaths(sdk) }
-            .onFailure { thisLogger().debug("setupSdkPaths failed for ${version.displayName}", it) }
-        return SdkTableHelper.addIfAbsent(sdk)
     }
 
     companion object {
@@ -71,25 +87,11 @@ class SdkTypeInjector(
             return simpleNames.firstNotNullOfOrNull { byName[it] }
         }
 
-        /**
-         * Registered SDK types keyed by simple class name.
-         *
-         * Memoized on success only. A failure (the registry is not available yet, as can happen
-         * while the platform is still coming up) is deliberately *not* cached, so a later call —
-         * after the user opens the settings page, say — resolves properly instead of a transient
-         * start-up failure leaving every SDK kind unavailable for the rest of the session.
-         */
-        @Volatile
-        private var cachedTypes: Map<String, SdkType>? = null
-
-        private fun registeredTypesByName(): Map<String, SdkType> {
-            cachedTypes?.let { return it }
-            val resolved = runCatching {
-                SdkType.getAllTypeList().associateBy { type -> type.javaClass.simpleName }
-            }.getOrNull() ?: return emptyMap()
-            cachedTypes = resolved
-            return resolved
-        }
+        // Invalidate the index when a product plugin contributes or removes an SDK type.
+        private fun registeredTypesByName(): Map<String, SdkType> =
+            SdkType.EP_NAME.computeIfAbsent(SdkTypeInjector::class.java) {
+                SdkType.getAllTypeList().associateBy { it.javaClass.simpleName }
+            }
 
         /** The injector for [plugin], or null when the catalogue gives it no `SdkType`. */
         fun forPlugin(plugin: String): SdkTypeInjector? {
@@ -129,6 +131,12 @@ object SdkInjectors {
             .filter { it.isAvailable && it.sdkName !in dedicated }
             .associateBy { it.sdkName }
         return VfoxSdkCatalog.entries.mapNotNull { dedicated[it.plugin] ?: generic[it.plugin] }
+    }
+
+    /** Don't enumerate platform SDK types or load optional Go/Node code for env-only scans. */
+    internal fun forKinds(names: Set<String>): List<SdkInjector> {
+        val contributed = SdkInjector.all().associateBy { it.sdkName }
+        return names.mapNotNull { name -> contributed[name] ?: SdkTypeInjector.forPlugin(name) }
     }
 
     /**

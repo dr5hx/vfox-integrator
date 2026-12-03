@@ -41,7 +41,10 @@ WebStorm (no Java plugin) and PyCharm (no Java, no Go) without failing.
 
 ## SDK discovery and registration
 
-The plugin discovers installed versions at startup. You can manage installations and change vfox selections from the tool window.
+Opening a project discovers installed versions in the background, with at most two read-only
+`vfox info` processes at once. Projects opened within one minute share the completed inventory
+if the configured executable is unchanged. Failed or empty scans are retried. **Rescan** and
+installation changes in the tool window always read the installation again.
 
 - Every installed vfox version is registered as a separate candidate (`vfox-java-21.0.2+14-librca`).
 - A project declaring versions in `.vfox.toml` / `.tool-versions` / `.node-version` / `.nvmrc` /
@@ -60,8 +63,8 @@ The plugin discovers installed versions at startup. You can manage installations
   user rescans by hand.
 
 Build-tool integrations that change how builds run (terminal, Gradle JVM, Maven home, Run
-configurations) are **off by default** except the terminal; so is setting each project's own IDE
-SDKs. Turn them on in Settings → Tools → vfox SDKs.
+configurations) are **off by default** except the terminal. Applying a project’s declared SDKs is
+enabled by default; you can change either behavior in Settings → Tools → vfox SDKs.
 
 ## Install
 
@@ -161,7 +164,8 @@ scan: 5 SDK(s), 14 version(s), home=C:/Users/me/.version-fox, sdkRoot=...
 
 The action executor records the elapsed time and outcome of an operation. The action ID follows its
 CLI calls and diagnostics across background threads. A nested operation also records its parent ID.
-Manual scans have an action ID, so they are distinguishable from automatic scans. Each CLI call is
+Look for `startup inventory`, `startup SDK registration`, or `refresh inventory` to distinguish
+startup work from explicit scans. A cache hit is logged as `skipped` and runs no info commands. Each CLI call is
 recorded at launch and again with its exit status, duration and a short output summary, or with an
 error if it could not complete.
 

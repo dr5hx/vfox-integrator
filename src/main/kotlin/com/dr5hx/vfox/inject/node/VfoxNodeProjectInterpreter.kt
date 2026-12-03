@@ -11,6 +11,7 @@ import com.intellij.javascript.nodejs.interpreter.local.NodeJsLocalInterpreter
 import com.intellij.javascript.nodejs.interpreter.local.NodeJsLocalInterpreterManager
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.thisLogger
+import kotlinx.coroutines.CancellationException
 import com.intellij.openapi.project.Project
 import java.io.File
 
@@ -35,16 +36,9 @@ import java.io.File
  */
 class VfoxNodeProjectInterpreter : VfoxProjectInitializer {
 
-    override fun apply(project: Project) {
+    override suspend fun apply(project: Project, declaredHomes: Map<String, String>) {
         if (project.isDisposed || !VfoxSettings.getInstance().applyProjectSdkDefaults) return
-        val basePath = project.basePath ?: return
-
-        val home = try {
-            VfoxProjectSdks.declaredHome(basePath, NODE_SDK)
-        } catch (e: Exception) {
-            thisLogger().debug("vfox: could not resolve the project's Node.js version", e)
-            return
-        } ?: return
+        val home = declaredHomes[NODE_SDK] ?: return
 
         // The IDE's interpreter list is keyed on the executable, so the home has to be resolved to
         // the `node` binary inside it before it can be matched or selected.
@@ -54,14 +48,14 @@ class VfoxNodeProjectInterpreter : VfoxProjectInitializer {
         }
 
         try {
-            val registered = registeredInterpreter(binary) ?: return
             val (current, resolvedPath) = ReadAction.compute<Pair<NodeJsInterpreterRef, String?>?, RuntimeException> {
                 if (project.isDisposed) return@compute null
                 val ref = NodeJsInterpreterManager.getInstance(project).interpreterRef
-                val interpreter = runCatching { ref.resolve(project) }.getOrNull() as? NodeJsLocalInterpreter
+                val interpreter = ref.resolve(project) as? NodeJsLocalInterpreter
                 ref to interpreter?.interpreterSystemDependentPath
             } ?: return
-            if (VfoxPathUtil.sameRealPath(resolvedPath, registered.interpreterSystemDependentPath)) return
+            if (VfoxPathUtil.sameRealPath(resolvedPath, binary.absolutePath)) return
+            val registered = registeredInterpreter(binary) ?: return
 
             project.writeSdkDefault {
                 val manager = NodeJsInterpreterManager.getInstance(project)
@@ -73,6 +67,8 @@ class VfoxNodeProjectInterpreter : VfoxProjectInitializer {
                     "vfox: set the project's Node.js interpreter to ${registered.interpreterSystemDependentPath}"
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             thisLogger().debug("vfox: could not set the project's Node.js interpreter", e)
         }

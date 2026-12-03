@@ -40,7 +40,7 @@ object VfoxProjectSdks {
     fun declaredHome(basePath: String, sdk: String, installed: List<VfoxSdkVersion>): String? =
         declaredHomes(basePath, installed)[sdk]
 
-    private fun declaredHomes(basePath: String, installed: List<VfoxSdkVersion>): Map<String, String> {
+    internal fun declaredHomes(basePath: String, installed: List<VfoxSdkVersion>): Map<String, String> {
         val resolver = VfoxProjectResolver()
         val links = resolver.projectCandidates(basePath, installed)
         return resolver.projectSelections(basePath, installed, links).distinctBy { it.sdk }.mapNotNull { selection ->
@@ -64,8 +64,8 @@ object VfoxProjectSdks {
      * SDK kind simply skips it. A kind the project declares but which was never registered (the user
      * turned it off) is skipped too, rather than having an unregistered home written into the project.
      */
-    fun projectSdkFor(basePath: String): Sdk? =
-        selectProjectSdk(basePath, VfoxService.getInstance().versions()) { sdkName, home ->
+    internal fun projectSdkFor(homes: Map<String, String>): Pair<Sdk, String>? =
+        selectProjectSdk(homes) { sdkName, home ->
             val registered = ReadAction.compute<List<Pair<Sdk, String>>, RuntimeException> {
                 val type = SdkTypeInjector.resolve(simpleTypeNames(sdkName)) ?: return@compute emptyList()
                 ProjectJdkTable.getInstance().getSdksOfType(type).mapNotNull { sdk ->
@@ -73,15 +73,13 @@ object VfoxProjectSdks {
                 }
             }
             val canonicalHome = VfoxPathUtil.canonical(home)
-            registered.firstOrNull { VfoxPathUtil.canonical(it.second) == canonicalHome }?.first
+            registered.firstOrNull { VfoxPathUtil.canonical(it.second) == canonicalHome }
         }
 
     internal fun <T : Any> selectProjectSdk(
-        basePath: String,
-        installed: List<VfoxSdkVersion>,
+        homes: Map<String, String>,
         findRegistered: (sdk: String, home: String) -> T?,
     ): T? {
-        val homes = declaredHomes(basePath, installed)
         return PROJECT_SDK_PRIORITY.firstNotNullOfOrNull { sdk ->
             homes[sdk]?.let { findRegistered(sdk, it) }
         }

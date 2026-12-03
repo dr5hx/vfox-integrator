@@ -22,8 +22,10 @@ import java.io.File
  * stale as soon as the declaration changes.
  */
 class VfoxProjectResolver(
-    private val runner: VfoxCommandRunner = VfoxCliRunner(),
+    runner: VfoxCommandRunner? = null,
 ) {
+    // File declarations and project links do not need a CLI, or even a PATH lookup.
+    private val runner by lazy { runner ?: VfoxCliRunner() }
 
     /**
      * A version a project requests for one SDK.
@@ -384,7 +386,13 @@ class VfoxProjectResolver(
          * pass the installed list — forgetting it would silently leave every declaration unresolved
          * and re-break the version-matching this exists to fix.
          */
-        fun forLastScan(basePath: String): List<Requirement> =
-            VfoxProjectResolver().resolve(basePath, VfoxService.getInstance().versions())
+        fun forLastScan(basePath: String): List<Requirement> {
+            val service = VfoxService.getInstance()
+            val installed = service.versions()
+            // Build-tool callers can apply nothing without an inventory. In particular, do not
+            // launch env/current on a terminal or Gradle thread while the first scan is pending.
+            if (installed.isEmpty()) return emptyList()
+            return VfoxProjectResolver(VfoxCliRunner(service.executablePath()?.let(::File))).resolve(basePath, installed)
+        }
     }
 }

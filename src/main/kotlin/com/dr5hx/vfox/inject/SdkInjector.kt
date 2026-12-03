@@ -3,6 +3,11 @@ package com.dr5hx.vfox.inject
 import com.dr5hx.vfox.model.VfoxSdkVersion
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.extensions.ExtensionPointName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /** Outcome of attempting to register one vfox version as an IDE SDK candidate. */
 enum class InjectResult {
@@ -35,7 +40,20 @@ interface SdkInjector {
     val sdkName: String
 
     /** Registers [version] as a candidate, or reports why it was not. */
-    fun register(version: VfoxSdkVersion): InjectResult
+    suspend fun register(version: VfoxSdkVersion): InjectResult
+
+    /** Batch-capable models (notably Node) can read and merge their list once per scan. */
+    suspend fun registerVersions(versions: List<VfoxSdkVersion>): List<InjectResult> = versions.map { version ->
+        currentCoroutineContext().ensureActive()
+        try {
+            register(version)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            thisLogger().warn("Failed to register ${version.displayName}", e)
+            InjectResult.FAILED
+        }
+    }
 
     companion object {
         @JvmField
@@ -63,28 +81,33 @@ object SdkInjectorRegistry {
      * @param isEnabled decides, per vfox SDK name, whether the user wants it registered.
      * @return a count of outcomes, keyed by [InjectResult].
      */
-    fun registerAll(
+    suspend fun registerAll(
         versions: List<VfoxSdkVersion>,
         isEnabled: (String) -> Boolean,
-        injectors: List<SdkInjector> = SdkInjectors.all(),
-    ): Map<InjectResult, Int> {
+        resolveInjectors: (Set<String>) -> List<SdkInjector> = SdkInjectors::forKinds,
+    ): Map<InjectResult, Int> = withContext(Dispatchers.IO) {
         val counts = HashMap<InjectResult, Int>()
-        val byName = injectors.associateBy { it.sdkName }
+        val names = versions.mapTo(linkedSetOf()) { it.sdk }.intersect(VfoxSdkCatalog.registrablePlugins().toSet())
+        val enabled = names.filterTo(linkedSetOf(), isEnabled)
+        val byName = if (enabled.isEmpty()) emptyMap() else resolveInjectors(enabled).associateBy { it.sdkName }
 
-        for (version in versions) {
-            val injector = byName[version.sdk] ?: continue
-            if (!isEnabled(version.sdk)) {
-                counts.merge(InjectResult.SKIPPED, 1, Int::plus)
+        for ((name, candidates) in versions.groupBy { it.sdk }) {
+            currentCoroutineContext().ensureActive()
+            if (name !in names) continue
+            if (name !in enabled) {
+                counts.merge(InjectResult.SKIPPED, candidates.size, Int::plus)
                 continue
             }
-            val result = try {
-                injector.register(version)
+            val injector = byName[name] ?: continue
+            try {
+                injector.registerVersions(candidates).forEach { counts.merge(it, 1, Int::plus) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                thisLogger().warn("Failed to register ${version.displayName}", e)
-                InjectResult.FAILED
+                thisLogger().warn("Failed to register $name SDKs", e)
+                counts.merge(InjectResult.FAILED, candidates.size, Int::plus)
             }
-            counts.merge(result, 1, Int::plus)
         }
-        return counts
+        counts
     }
 }

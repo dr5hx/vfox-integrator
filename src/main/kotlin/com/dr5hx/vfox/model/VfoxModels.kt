@@ -119,7 +119,9 @@ data class VfoxScan(
 
     val isEmpty: Boolean get() = sdks.isEmpty()
 
-    fun allVersions(): List<VfoxSdkVersion> = sdks.flatMap { it.versions }
+    private val versions = sdks.flatMap { it.versions }
+
+    fun allVersions(): List<VfoxSdkVersion> = versions
 
     fun find(sdk: String, version: String): VfoxSdkVersion? =
         sdks.firstOrNull { it.name == sdk }?.versions?.firstOrNull { it.version == version }

@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-03
+
+- Project opens within one minute reuse a successful SDK scan. New scans run at most two `vfox info`
+  calls in parallel. Registration avoids probing existing JDKs and merges Node interpreters in a batch.
 - Sync IDE project SDKs with the project's vfox selections by default, including after a rescan.
   The single Project SDK slot prefers Java, then Python, then Kotlin. Node.js and Go use separate settings.
 - The vfox log links user operation outcomes to related commands and diagnostics by operation ID.
@@ -159,7 +163,8 @@ installed version as a selectable SDK candidate in JetBrains IDEs.
   build runs in IntelliJ IDEA, WebStorm, PyCharm, GoLand and DataGrip. On start-up the plugin scans
   vfox in the background.
 
-[Unreleased]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/dr5hx/vfox-integrator/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.1...v1.1.4
 [1.0.1]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.0-alpha01...v1.0.0
 [1.0.0-alpha01]: https://github.com/dr5hx/vfox-integrator/commits/v1.0.0-alpha01

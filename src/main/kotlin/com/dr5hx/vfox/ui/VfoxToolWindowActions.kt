@@ -13,7 +13,6 @@ import com.dr5hx.vfox.inject.SdkInjectorRegistry
 import com.dr5hx.vfox.model.VfoxScope
 import com.dr5hx.vfox.settings.VfoxSettings
 import com.intellij.platform.ide.progress.withBackgroundProgress
-import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -163,9 +162,7 @@ internal class VfoxToolWindowActions(
                 if (operation is VfoxOperation.Select && operation.activate && operation.scope == VfoxScope.PROJECT &&
                     VfoxSettings.getInstance().applyProjectSdkDefaults && !project.isDisposed) {
                     service.lastScan()?.find(operation.sdk, operation.version)?.let { version ->
-                        withContext(Dispatchers.EDT) {
-                            if (!project.isDisposed) SdkInjectorRegistry.registerAll(listOf(version), VfoxSettings.getInstance()::isRegistrationEnabled)
-                        }
+                        if (!project.isDisposed) SdkInjectorRegistry.registerAll(listOf(version), VfoxSettings.getInstance()::isRegistrationEnabled)
                     }
                     withContext(Dispatchers.IO) { VfoxStartupActivity.refreshIntegrations(project) }
                 }

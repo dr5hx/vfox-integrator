@@ -1,7 +1,10 @@
 package com.dr5hx.vfox.inject
 
 import com.dr5hx.vfox.settings.VfoxSettings
-import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.WriteAction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.project.Project
 
@@ -23,7 +26,7 @@ import com.intellij.openapi.project.Project
 interface VfoxProjectInitializer {
 
     /** Applies this integration to [project]. Called off the EDT, after SDKs are registered. */
-    fun apply(project: Project)
+    suspend fun apply(project: Project, declaredHomes: Map<String, String>)
 
     companion object {
         @JvmField
@@ -36,10 +39,9 @@ interface VfoxProjectInitializer {
 }
 
 /** Commit a prepared default while the project is still open and the user still opts in. */
-internal fun Project.writeSdkDefault(update: () -> Unit) {
-    val application = ApplicationManager.getApplication()
-    application.invokeAndWait {
-        application.runWriteAction {
+internal suspend fun Project.writeSdkDefault(update: () -> Unit) {
+    withContext(Dispatchers.EDT) {
+        WriteAction.run<RuntimeException> {
             if (!isDisposed && VfoxSettings.getInstance().applyProjectSdkDefaults) update()
         }
     }

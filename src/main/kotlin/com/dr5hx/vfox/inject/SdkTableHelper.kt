@@ -1,11 +1,13 @@
 package com.dr5hx.vfox.inject
 
 import com.dr5hx.vfox.model.VfoxSdkVersion
-import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.projectRoots.ProjectJdkTable
 import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.projectRoots.SdkTypeId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -22,37 +24,6 @@ object SdkTableHelper {
         return if (File(home).isDirectory) home else null
     }
 
-    /**
-     * Finds an existing SDK of [type] already pointing at [home].
-     *
-     * Matching on the home path — rather than on the name — keeps the table stable even if the user
-     * renamed an SDK, and means a scan will not add a second entry for a path already configured
-     * by hand. Homes are compared with links resolved, so a project's `.vfox/sdks/nodejs` and the
-     * store directory it points at are recognised as the same SDK rather than registered twice.
-     */
-    fun findByHome(type: SdkTypeId, home: String): Sdk? {
-        val canonical = VfoxPathUtil.canonical(home)
-        return ProjectJdkTable.getInstance().getSdksOfType(type)
-            .firstOrNull { sdk ->
-                sdk.homePath?.let { VfoxPathUtil.canonical(it) == canonical } == true
-            }
-    }
-
-    /**
-     * Adds [sdk] if no SDK of its type already points at the same home.
-     *
-     * @return [InjectResult.ADDED] when the SDK was added, [InjectResult.ALREADY_PRESENT] otherwise.
-     */
-    fun addIfAbsent(sdk: Sdk): InjectResult {
-        val existing = findByHome(sdk.sdkType, sdk.homePath ?: return InjectResult.FAILED)
-        if (existing != null) return InjectResult.ALREADY_PRESENT
-
-        ApplicationManager.getApplication().runWriteAction {
-            ProjectJdkTable.getInstance().addJdk(sdk)
-        }
-        return InjectResult.ADDED
-    }
-
     /** Creates an SDK of [type] named for [version], with its home and version string set. */
     fun createSdk(type: SdkTypeId, name: String, home: String, versionString: String?): Sdk {
         return WriteAction.compute<Sdk, Exception> {
@@ -64,9 +35,36 @@ object SdkTableHelper {
             sdk
         }
     }
+}
 
-    /** Normalizes a path for comparison: separators unified and case-folded on case-insensitive OSes. */
-    private fun normalize(path: String): String = VfoxPathUtil.normalize(path)
+/**
+ * Snapshot model paths on EDT, then compare real paths and prepare the new SDK on the calling IO
+ * worker. If the user edits the list during preparation, retry the comparison against the new list
+ * before committing. No filesystem lookups are needed inside the final write action.
+ */
+internal suspend fun registerHome(
+    home: String,
+    registeredHomes: () -> List<String>,
+    prepareAddition: suspend () -> (() -> Unit)?,
+): InjectResult {
+    val normalized = VfoxPathUtil.normalize(home)
+    val canonical by lazy { VfoxPathUtil.canonical(home) }
+    var paths = withContext(Dispatchers.EDT) { registeredHomes() }
+    var add: (() -> Unit)? = null
+    while (true) {
+        if (paths.any { VfoxPathUtil.normalize(it) == normalized } || paths.any { VfoxPathUtil.canonical(it) == canonical }) {
+            return InjectResult.ALREADY_PRESENT
+        }
+        val commit = add ?: prepareAddition()?.also { add = it } ?: return InjectResult.SKIPPED
+        val changed = withContext(Dispatchers.EDT) {
+            val current = registeredHomes()
+            if (current != paths) current else {
+                WriteAction.run<RuntimeException> { commit() }
+                null
+            }
+        } ?: return InjectResult.ADDED
+        paths = changed
+    }
 }
 
 /** Small path helpers shared by the injectors. */

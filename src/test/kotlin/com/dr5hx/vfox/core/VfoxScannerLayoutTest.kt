@@ -1,5 +1,13 @@
 package com.dr5hx.vfox.core
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -54,7 +62,7 @@ class VfoxScannerLayoutTest {
             userHome = home.absolutePath,
         )
 
-        fun scan() = VfoxScanner(locator(), VfoxCommandRunner { _, _ -> null }).scan()
+        fun scan() = runBlocking { VfoxScanner(locator(), VfoxCommandRunner { _, _ -> null }).scan() }
 
         /** The plugin directory vfox would keep for [sdk], where that plugin caches its own state. */
         fun plugin(sdk: String): File = File(home, "plugin/$sdk").apply { mkdirs() }
@@ -114,7 +122,8 @@ class VfoxScannerLayoutTest {
         install.home.resolve(".vfox.toml").writeText(selection)
         val runner = VfoxCommandRunner { args, _ -> if (args == listOf("current")) "nodejs -> 20.20.2" else null }
         val scanner = VfoxScanner(locator, runner)
-        fun active() = scanner.scan().sdks.single().versions.filter { it.active }.map { it.version }
+        fun scan() = runBlocking { scanner.scan() }
+        fun active() = scan().sdks.single().versions.filter { it.active }.map { it.version }
 
         assertEquals(emptyList<String>(), active())
         user.resolve(".tool-versions").writeText("nodejs 20.20.2\n")
@@ -123,13 +132,13 @@ class VfoxScannerLayoutTest {
         config.writeText("[tools.nodejs]\nversion = '24.21.0'\n")
         assertEquals(listOf("24.21.0"), active())
         config.writeText("[tools]\nnodejs = '24'\n")
-        val partial = scanner.scan().sdks.single()
+        val partial = scan().sdks.single()
         assertEquals("24", partial.globalDeclaration)
         assertEquals(null, partial.active)
         config.writeText("[tools]\nnodejs = '99'\n")
-        assertEquals("99", scanner.scan().sdks.single().globalDeclaration)
+        assertEquals("99", scan().sdks.single().globalDeclaration)
         config.writeText("[tools]\n")
-        assertEquals(null, scanner.scan().sdks.single().globalDeclaration)
+        assertEquals(null, scan().sdks.single().globalDeclaration)
         assertEquals(emptyList<String>(), active())
         assertEquals("20.20.2", VfoxProjectResolver(runner).localSelections(project).single().version)
     }
@@ -169,6 +178,7 @@ class VfoxScannerLayoutTest {
         assertEquals("", nodejs.single().note)
     }
 
+    @Test
     fun `names the JDK vendor of an installed version and leaves other SDKs alone`() = withInstall { install ->
         install.version(install.cache, "java", "21.0.2+13")
         install.version(install.cache, "java", "21.0.7-graal")
@@ -201,6 +211,51 @@ class VfoxScannerLayoutTest {
         assertEquals("all three versions should be read", 3, nodejs.versions.size)
         // Newest first, compared numerically (24 > 20 > 14), not lexically.
         assertEquals(listOf("24.14.0", "20.20.2", "14.21.3"), nodejs.versions.map { it.version })
+    }
+
+    @Test
+    fun `info probes overlap within a fixed budget and preserve order and metadata`() = withInstall { install ->
+        (1..6).forEach { install.version(install.cache, "demo", it.toString()) }
+        install.writeConfig()
+        val slots = CountDownLatch(2)
+        val peak = AtomicInteger()
+        val active = AtomicInteger()
+        val calls = AtomicInteger()
+        val runner = VfoxCommandRunner { args, _ ->
+            calls.incrementAndGet()
+            peak.accumulateAndGet(active.incrementAndGet(), ::maxOf)
+            try {
+                slots.countDown()
+                assertTrue("expected two overlapping info probes", slots.await(5, TimeUnit.SECONDS))
+                val release = args[1].substringAfter('@')
+                """{"home":"/sdk/$release","env":{"variables":{"VERSION":"$release"}}}"""
+            } finally { active.decrementAndGet() }
+        }
+        val versions = runBlocking { VfoxScanner(install.locator(), runner).scan() }.allVersions()
+        assertEquals(6, calls.get())
+        assertEquals(2, peak.get())
+        assertEquals((6 downTo 1).map(Int::toString), versions.map { it.version })
+        versions.forEach { assertEquals(it.version, it.variables["VERSION"]); assertEquals("/sdk/${it.version}", it.home) }
+    }
+
+    @Test
+    fun `cancelling a scan interrupts running info probes`() = withInstall { install ->
+        install.version(install.cache, "demo", "1")
+        install.writeConfig()
+        val started = CompletableDeferred<Unit>()
+        val stopped = CountDownLatch(1)
+        val runner = VfoxCommandRunner { _, _ ->
+            started.complete(Unit)
+            try { Thread.sleep(15_000); error("probe was not interrupted") } finally { stopped.countDown() }
+        }
+        runBlocking {
+            withTimeout(5_000) {
+                val scan = async { VfoxScanner(install.locator(), runner).scan() }
+                started.await()
+                scan.cancelAndJoin()
+                assertEquals(0L, stopped.count)
+            }
+        }
     }
 
     @Test

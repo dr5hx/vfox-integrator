@@ -2,11 +2,9 @@ package com.dr5hx.vfox.inject.go
 
 import com.dr5hx.vfox.inject.InjectResult
 import com.dr5hx.vfox.inject.SdkInjector
-import com.dr5hx.vfox.inject.VfoxPathUtil
+import com.dr5hx.vfox.inject.registerHome
 import com.dr5hx.vfox.model.VfoxSdkVersion
-import com.goide.sdk.GoSdk
 import com.goide.sdk.combobox.GoSdkList
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.thisLogger
 import java.io.File
 
@@ -24,7 +22,7 @@ class GoSdkInjector : SdkInjector {
 
     override val sdkName: String = "golang"
 
-    override fun register(version: VfoxSdkVersion): InjectResult {
+    override suspend fun register(version: VfoxSdkVersion): InjectResult {
         val home = version.home?.let { File(it) } ?: run {
             thisLogger().debug("Skipping ${version.displayName}: home not resolvable")
             return InjectResult.SKIPPED
@@ -34,17 +32,12 @@ class GoSdkInjector : SdkInjector {
             return InjectResult.SKIPPED
         }
 
-        val list = GoSdkList.getInstance()
-        val url = toFileUrl(home.absolutePath)
-        // Compare on the real directory, so a project's `.vfox/sdks/golang` link and the store it
-        // points at are recognised as one SDK rather than added twice under two paths.
-        val alreadyKnown = list.allGoSdks.any { VfoxPathUtil.sameRealPath(fileUrlToPath(it.homeUrl), home.absolutePath) }
-        if (alreadyKnown) return InjectResult.ALREADY_PRESENT
-
-        ApplicationManager.getApplication().runWriteAction {
-            list.addSdk(url)
+        val path = home.absolutePath
+        return registerHome(path, registeredHomes = {
+            GoSdkList.getInstance().allGoSdks.mapNotNull { fileUrlToPath(it.homeUrl) }
+        }) {
+            { GoSdkList.getInstance().addSdk(toFileUrl(path)) }
         }
-        return InjectResult.ADDED
     }
 
     /**

@@ -113,14 +113,15 @@ class VfoxProjectSdksTest {
                 VfoxSdkVersion("java", "25.0.1", home = "/opt/java/25"),
             )
             val basePath = dir.absolutePath
-            assertEquals("/opt/java/21", VfoxProjectSdks.selectProjectSdk(basePath, installed) { _, home -> home })
-            assertEquals("/opt/python/3.12", VfoxProjectSdks.selectProjectSdk(basePath, installed) { sdk, home ->
+            val homes = VfoxProjectSdks.declaredHomes(basePath, installed)
+            assertEquals("/opt/java/21", VfoxProjectSdks.selectProjectSdk(homes) { _, home -> home })
+            assertEquals("/opt/python/3.12", VfoxProjectSdks.selectProjectSdk(homes) { sdk, home ->
                 home.takeUnless { sdk == "java" }
             })
-            assertEquals("/opt/kotlin/2.2", VfoxProjectSdks.selectProjectSdk(basePath, installed) { sdk, home ->
+            assertEquals("/opt/kotlin/2.2", VfoxProjectSdks.selectProjectSdk(homes) { sdk, home ->
                 home.takeIf { sdk == "kotlin" }
             })
-            assertNull(VfoxProjectSdks.selectProjectSdk(basePath, installed) { sdk, home ->
+            assertNull(VfoxProjectSdks.selectProjectSdk(homes) { sdk, home ->
                 home.takeIf { sdk == "nodejs" || sdk == "golang" }
             })
             assertEquals("/opt/node/22", VfoxProjectSdks.declaredHome(basePath, "nodejs", installed))

@@ -35,6 +35,8 @@ class VfoxCliRunner(
         if (!available) return null
         return try {
             execute(args, workingDirectory)
+        } catch (e: InterruptedException) {
+            throw e // runInterruptible cancels a scan, rather than publishing a partial fallback.
         } catch (e: Exception) {
             thisLogger().debug("Failed to run vfox ${args.joinToString(" ")}", e)
             null

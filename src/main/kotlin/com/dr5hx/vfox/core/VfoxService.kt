@@ -8,6 +8,14 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.util.messages.Topic
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -33,8 +41,11 @@ interface VfoxService {
     /** The most recent scan result, or null when no scan has completed yet. */
     fun lastScan(): VfoxScan?
 
-    /** Performs a scan, caches it, and returns the result. Safe to call from a background thread. */
-    fun rescan(): VfoxScan
+    /** Share the inventory across project opens; failed discoveries are retried. */
+    suspend fun startupScan(): VfoxScan
+
+    /** Explicit refreshes and mutations always re-read the installation. */
+    suspend fun rescan(): VfoxScan
 
     /** Every version discovered in the last scan. */
     fun versions(): List<VfoxSdkVersion>
@@ -60,25 +71,73 @@ interface VfoxService {
 @Service
 class VfoxServiceImpl : VfoxService {
 
-    private val cached = AtomicReference<VfoxScan?>(null)
-    private val lastExecutable = AtomicReference<String?>(null)
+    internal data class Discovery(val scan: VfoxScan, val executable: String? = null)
 
-    override fun lastScan(): VfoxScan? = cached.get()
+    private val cached = AtomicReference<Discovery?>(null)
 
-    override fun versions(): List<VfoxSdkVersion> = cached.get()?.allVersions() ?: emptyList()
+    override fun lastScan(): VfoxScan? = cached.get()?.scan
 
-    override fun executablePath(): String? = lastExecutable.get()
+    override fun versions(): List<VfoxSdkVersion> = lastScan()?.allVersions() ?: emptyList()
 
-    @Synchronized
-    override fun rescan(): VfoxScan {
-        val scan = try {
-            buildScanner().scan()
-        } catch (e: Exception) {
-            thisLogger().error("vfox scan failed", e)
-            VfoxScan(error = e.message ?: e.javaClass.simpleName)
+    override fun executablePath(): String? = cached.get()?.executable
+
+    private val scanLock = Mutex()
+    private var scannedWith: String? = null // guarded by scanLock
+
+    private var completedAt = 0L // monotonic; reused snapshots do not extend their lifetime
+
+    internal data class Inventory(val scan: VfoxScan, val reused: Boolean) {
+        fun outcome() = when {
+            reused -> VfoxActionExecutor.Outcome.skipped("using cached inventory: versions=${scan.allVersions().size}")
+            scan.issue != null -> VfoxActionExecutor.Outcome.skipped(scan.issue.name)
+            scan.error != null -> VfoxActionExecutor.Outcome.failed(scan.error)
+            else -> VfoxActionExecutor.Outcome.succeeded("SDKs=${scan.sdks.size} versions=${scan.allVersions().size}")
         }
-        record(scan)
-        return scan
+    }
+
+    override suspend fun startupScan(): VfoxScan = withContext(Dispatchers.IO) {
+        loadScan(force = false).scan
+    }
+
+    override suspend fun rescan(): VfoxScan = withContext(Dispatchers.IO) { loadScan(force = true).scan }
+
+    internal suspend fun loadScan(
+        force: Boolean,
+        configured: String? = VfoxSettings.getInstance().state.vfoxExecutable,
+        nanoTime: () -> Long = System::nanoTime,
+        discover: suspend (String?) -> Discovery = {
+            val cli = VfoxCliRunner(VfoxCliRunner.locateExecutable(it))
+            Discovery(VfoxScanner(runner = cli).scan(), cli.executablePath)
+        },
+    ): Inventory = VfoxActionExecutor.plugin.runSuspending(
+        if (force) "refresh inventory" else "startup inventory", summarize = Inventory::outcome,
+    ) {
+        scanLock.withLock { scanOrReuse(force, configured, nanoTime, discover) }
+    }
+
+    private suspend fun scanOrReuse(
+        force: Boolean, configured: String?, nanoTime: () -> Long, discover: suspend (String?) -> Discovery,
+    ): Inventory {
+        val previous = lastScan()
+        if (!force && configured == scannedWith && previous != null && !previous.isEmpty && previous.error == null &&
+            nanoTime() - completedAt < TimeUnit.MINUTES.toNanos(1)) {
+            return Inventory(previous, reused = true)
+        }
+        val result = try {
+            discover(configured)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            thisLogger().warn("vfox scan failed", e)
+            Discovery(VfoxScan(error = e.message ?: e.javaClass.simpleName))
+        }
+        currentCoroutineContext().ensureActive()
+        completedAt = nanoTime()
+        scannedWith = configured
+        record(result)
+        return Inventory(result.scan, reused = false)
     }
 
     /**
@@ -87,13 +146,16 @@ class VfoxServiceImpl : VfoxService {
      * Separated from [rescan] so the state change a completed scan makes can be exercised without a
      * vfox installation — the scan itself being the only part that needs one.
      */
-    internal fun record(scan: VfoxScan) {
+    internal fun record(scan: VfoxScan) = record(Discovery(scan))
+
+    private fun record(result: Discovery) {
+        val (scan, executable) = result
         // The cache is written *before* listeners run, so a listener that reads [lastScan] in its
         // handler sees the scan it was just handed rather than the previous one.
-        cached.set(scan)
+        cached.set(result)
         thisLogger().info(
             "vfox scan: ${scan.sdks.size} SDK(s), ${scan.allVersions().size} version(s), " +
-                "home=${scan.home}, cli=${lastExecutable.get()}" +
+                "home=${scan.home}, cli=$executable" +
                 (scan.error?.let { ", error=$it" } ?: "")
         )
         // Every scan is recorded here, from whichever path triggered it (start-up, tool-window
@@ -102,21 +164,5 @@ class VfoxServiceImpl : VfoxService {
         ApplicationManager.getApplication().messageBus
             .syncPublisher(VfoxService.SCAN_COMPLETED)
             .scanCompleted(scan)
-    }
-
-    /**
-     * Builds a scanner honouring the user's configured vfox executable.
-     *
-     * The executable is resolved from the configured path first, then `PATH`; when none is found the
-     * runner reports "unavailable" and the scan falls back to reading the SDK directories directly.
-     */
-    private fun buildScanner(): VfoxScanner {
-        val settings = VfoxSettings.getInstance()
-        val executable = VfoxCliRunner.locateExecutable(settings.state.vfoxExecutable)
-        lastExecutable.set(executable?.absolutePath)
-
-        val locator = VfoxHomeLocator()
-        val runner = VfoxCliRunner(executable)
-        return VfoxScanner(locator, runner)
     }
 }

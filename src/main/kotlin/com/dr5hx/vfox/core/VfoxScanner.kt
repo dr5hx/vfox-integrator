@@ -4,6 +4,12 @@ import com.dr5hx.vfox.model.VfoxScan
 import com.dr5hx.vfox.model.VfoxScanIssue
 import com.dr5hx.vfox.model.VfoxSdk
 import com.dr5hx.vfox.model.VfoxSdkVersion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
@@ -42,19 +48,19 @@ class VfoxScanner(
     private val runner: VfoxCommandRunner = VfoxCliRunner(),
 ) {
 
-    fun scan(): VfoxScan {
+    suspend fun scan(): VfoxScan = withContext(Dispatchers.IO) {
         val home = locator.locateHome()
-            ?: return VfoxScan(error = "vfox home directory not found", issue = VfoxScanIssue.HOME_NOT_FOUND)
+            ?: return@withContext VfoxScan(error = "vfox home directory not found", issue = VfoxScanIssue.HOME_NOT_FOUND)
 
         val storageRoot = try {
             locator.locateSdkRoot(home)
         } catch (failure: IOException) {
-            return VfoxScan(home = home.absolutePath, error = failure.toString())
+            return@withContext VfoxScan(home = home.absolutePath, error = failure.toString())
         }
         val sdks = enumerateSdks(storageRoot, locator.locatePluginRoot(home))
 
         if (sdks.isEmpty()) {
-            return VfoxScan(
+            return@withContext VfoxScan(
                 home = home.absolutePath,
                 sdkRoot = storageRoot.absolutePath,
                 error = "No installed SDKs found under ${storageRoot.absolutePath}",
@@ -64,13 +70,19 @@ class VfoxScanner(
 
         val activeVersions = VfoxProjectResolver(runner).localSelections(locator.locateUserHome())
             .associate { it.sdk to it.version }
+        // Read-only info probes may overlap, but never start a process for every release at once.
+        // awaitAll preserves inventory order regardless of which subprocess finishes first.
+        val versions = coroutineScope {
+            sdks.flatMap { sdk -> sdk.versions.map { disk ->
+                async(infoDispatcher) { runInterruptible { enrich(disk) } }
+            } }.awaitAll()
+        }.groupBy { it.sdk }
         val result = sdks.map { sdk ->
             val declared = activeVersions[sdk.name]
-            sdk.copy(globalDeclaration = declared, versions = sdk.versions.map { version ->
-                version.copy(active = declared == version.version)
-            })
+            sdk.copy(globalDeclaration = declared, versions = versions.getValue(sdk.name)
+                .sortedWith(VERSION_ORDER_BY_VERSION).map { it.copy(active = declared == it.version) })
         }
-        return VfoxScan(home = home.absolutePath, sdkRoot = storageRoot.absolutePath, sdks = result)
+        VfoxScan(home = home.absolutePath, sdkRoot = storageRoot.absolutePath, sdks = result)
     }
 
     /**
@@ -87,22 +99,22 @@ class VfoxScanner(
             dir.listFiles()?.filter { it.isDirectory }?.forEach { names += it.name }
         }
 
-        // vfox keeps each release's support label in the plugin's own cached list, so read every
-        // plugin once up front rather than walking those files again per version.
-        val notes = names.associateWith { pluginNotes(pluginRoot, it) }
+        // Release catalogues can be large. Only parse them for SDKs with an installed payload.
+        val installed = names.sorted().associateWith { installedVersions(storageRoot, it) }.filterValues { it.isNotEmpty() }
+        val notes = installed.keys.associateWith { pluginNotes(pluginRoot, it) }
         VfoxLog.query(
             "labels",
             notes.entries.filter { it.value.isNotEmpty() }.joinToString(", ") { "${it.key} ${it.value.size}" }
                 .ifEmpty { "none" } + " from .available.cache",
         )
-        return names.sorted().mapNotNull { name ->
-            val versions = installedVersions(storageRoot, name, notes[name].orEmpty())
-            if (versions.isEmpty()) null else VfoxSdk(name, versions)
+        return installed.map { (name, versions) ->
+            val labels = notes.getValue(name)
+            VfoxSdk(name, versions.map { it.copy(note = labels[it.version].orEmpty()) })
         }
     }
 
     /** Merges installed versions from both directory layouts, keeping each version once per SDK. */
-    private fun installedVersions(storageRoot: File, sdk: String, notes: Map<String, String>): List<VfoxSdkVersion> {
+    private fun installedVersions(storageRoot: File, sdk: String): List<VfoxSdkVersion> {
         val seen = LinkedHashSet<String>()
         val versions = ArrayList<VfoxSdkVersion>()
 
@@ -113,30 +125,20 @@ class VfoxScanner(
                 val version = entry.name.removePrefix(VERSION_PREFIX)
                 val payload = locator.runtimeHome(entry, sdk, historicalScan = true) ?: continue
                 if (seen.add(version)) {
-                    versions += enrich(sdk, version, payload, notes[version].orEmpty(), vendor(sdk, version, payload))
+                    versions += VfoxSdkVersion(sdk, version, home = payload.absolutePath, vendor = vendor(sdk, version, payload))
                 }
             }
         }
-        return versions.sortedWith(VERSION_ORDER_BY_VERSION)
+        return versions
     }
 
     /**
      * Enriches a version with its home and environment via `vfox info --json`, falling back to the
      * on-disk layout when the CLI is unavailable or the version is not resolvable.
      */
-    private fun enrich(
-        sdk: String,
-        version: String,
-        payload: File,
-        note: String = "",
-        vendor: String = "",
-    ): VfoxSdkVersion {
-        val json = runner.run(listOf("info", "$sdk@$version", "--json"), workingDirectory = null)
-        if (json != null) {
-            val parsed = parseInfo(sdk, version, json)
-            if (parsed != null) return parsed.copy(note = note, vendor = vendor)
-        }
-        return VfoxSdkVersion(sdk = sdk, version = version, home = payload.absolutePath, note = note, vendor = vendor)
+    private fun enrich(disk: VfoxSdkVersion): VfoxSdkVersion {
+        val json = runner.run(listOf("info", "${disk.sdk}@${disk.version}", "--json"), workingDirectory = null) ?: return disk
+        return parseInfo(disk.sdk, disk.version, json)?.copy(note = disk.note, vendor = disk.vendor) ?: disk
     }
 
     /**
@@ -153,6 +155,7 @@ class VfoxScanner(
     }
 
     companion object {
+        private val infoDispatcher = Dispatchers.IO.limitedParallelism(2)
         private const val VERSION_PREFIX = "v-"
 
         /** The one SDK whose releases are built by many vendors, and so the only one labelled. */
