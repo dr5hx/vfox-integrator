@@ -2,6 +2,7 @@ package com.dr5hx.vfox.ui
 
 import com.dr5hx.vfox.VfoxBundle.message
 import com.dr5hx.vfox.core.JavaDistribution
+import com.dr5hx.vfox.core.VfoxActionExecutor
 import com.dr5hx.vfox.core.VfoxManagement.Companion.isSdkName
 import com.dr5hx.vfox.core.VfoxManagement.Companion.isVersion
 import com.dr5hx.vfox.core.VfoxOperation
@@ -250,7 +251,7 @@ private abstract class CatalogDialog<T : Any>(
     protected open val catalogSourceReady get() = true
     protected val manualEntry = JBCheckBox(message("manage.dialog.manualEntry"))
     private val status = JBLabel().apply { foreground = JBUI.CurrentTheme.ContextHelp.FOREGROUND }
-    private val scope = CoroutineScope(Dispatchers.EDT)
+    private val scope = CoroutineScope(Dispatchers.EDT + VfoxActionExecutor.plugin.captureContext())
     private var job: Job? = null
     protected var entries = emptyList<T>()
         private set

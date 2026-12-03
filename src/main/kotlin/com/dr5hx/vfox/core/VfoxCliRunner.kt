@@ -47,6 +47,20 @@ class VfoxCliRunner(
         environment: Map<String, String> = emptyMap(),
         captureOutput: Boolean = true,
     ): String {
+        val result = VfoxLog.runCommand(args, workingDirectory) {
+            runProcess(args, workingDirectory, environment, captureOutput)
+        }
+        if (result.exitCode != 0) {
+            val details = listOf(result.stdout, result.stderr).map { cleanVfoxOutput(it.takeLast(ERROR_LIMIT)).trim() }
+                .filter { it.isNotEmpty() }.joinToString("\n")
+            throw IOException("vfox ${args.joinToString(" ")} exited with ${result.exitCode}\n$details".trimEnd())
+        }
+        return result.stdout
+    }
+
+    private fun runProcess(
+        args: List<String>, workingDirectory: String?, environment: Map<String, String>, captureOutput: Boolean,
+    ): VfoxLog.CommandOutput {
         val commandLine = GeneralCommandLine(checkNotNull(executable).absolutePath)
             .withParameters(args)
             .withCharset(Charsets.UTF_8)
@@ -57,24 +71,22 @@ class VfoxCliRunner(
         val command = "vfox ${args.joinToString(" ")}"
         try {
             process.outputStream.close()
-            val stdout = streamPump(process.inputStream, bounded = !captureOutput)
-            val stderr = streamPump(process.errorStream, bounded = true)
-            if (!process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) throw TimeoutException()
-            val out = stdout.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
-            val err = stderr.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
-            if (process.exitValue() != 0) {
-                val details = listOf(out, err).map { cleanVfoxOutput(it.takeLast(ERROR_LIMIT)).trim() }
-                    .filter { it.isNotEmpty() }.joinToString("\n")
-                throw IOException("$command exited with ${process.exitValue()}\n$details".trimEnd())
+            val stdout = StreamPump(process.inputStream, bounded = !captureOutput)
+            val stderr = StreamPump(process.errorStream, bounded = true)
+            try {
+                if (!process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) throw TimeoutException()
+                val out = stdout.result.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
+                val err = stderr.result.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
+                return VfoxLog.CommandOutput(process.exitValue(), out, err)
+            } catch (e: InterruptedException) {
+                terminate(process)
+                Thread.currentThread().interrupt()
+                throw VfoxLog.CommandAborted(e, stdout.tail(), stderr.tail())
+            } catch (e: TimeoutException) {
+                terminate(process)
+                val failure = IOException("$command timed out after ${timeoutMillis}ms", e)
+                throw VfoxLog.CommandAborted(failure, stdout.tail(), stderr.tail())
             }
-            return out
-        } catch (e: InterruptedException) {
-            terminate(process)
-            Thread.currentThread().interrupt()
-            throw e
-        } catch (e: TimeoutException) {
-            terminate(process)
-            throw IOException("$command timed out after ${timeoutMillis}ms", e)
         } finally {
             if (process.isAlive) terminate(process)
         }
@@ -86,22 +98,28 @@ class VfoxCliRunner(
         descendants.asReversed().forEach { it.destroyForcibly() }
     }
 
-    private fun streamPump(stream: InputStream, bounded: Boolean): FutureTask<String> {
+    private class StreamPump(stream: InputStream, bounded: Boolean) {
+        private val text = StringBuilder()
         val result = FutureTask {
             stream.bufferedReader(Charsets.UTF_8).use { reader ->
-                val text = StringBuilder()
                 val buffer = CharArray(4096)
                 while (true) {
                     val count = reader.read(buffer)
                     if (count < 0) break
-                    text.append(buffer, 0, count)
-                    if (bounded && text.length > ERROR_LIMIT) text.delete(0, text.length - ERROR_LIMIT)
+                    synchronized(text) {
+                        text.append(buffer, 0, count)
+                        if (bounded && text.length > ERROR_LIMIT) text.delete(0, text.length - ERROR_LIMIT)
+                    }
                 }
-                text.toString()
+                synchronized(text) { text.toString() }
             }
         }
-        thread(isDaemon = true, name = "vfox output", block = result::run)
-        return result
+
+        init {
+            thread(isDaemon = true, name = "vfox output", block = result::run)
+        }
+
+        fun tail(): String = synchronized(text) { text.substring((text.length - ERROR_LIMIT).coerceAtLeast(0)) }
     }
 
     companion object {

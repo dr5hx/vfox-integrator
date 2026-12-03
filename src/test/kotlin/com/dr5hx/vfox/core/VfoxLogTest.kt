@@ -4,6 +4,7 @@ import com.dr5hx.vfox.inject.InjectResult
 import com.dr5hx.vfox.model.VfoxScan
 import com.dr5hx.vfox.model.VfoxSdk
 import com.dr5hx.vfox.model.VfoxSdkVersion
+import com.dr5hx.vfox.model.VfoxScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -157,6 +158,78 @@ class VfoxLogTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `command line names the vfox call and where it runs`() {
+        val line = VfoxLog.commandLine(listOf("update", "java"), "D:/work")
+        assertEquals("cmd: vfox update java  in D:/work", line)
+        assertEquals("cmd: vfox info java --json", VfoxLog.commandLine(listOf("info", "java", "--json"), null))
+    }
+
+    @Test
+    fun `command result carries the exit status the duration and the last thing vfox said`() {
+        val line = VfoxLog.commandResultLine(listOf("update", "java"), 0, 412, "validating\nUpdate java plugin successfully!")
+        assertTrue(line, line.contains("-> exit 0 in 412ms"))
+        assertTrue("only the tail is kept: $line", line.endsWith("Update java plugin successfully!"))
+    }
+
+    @Test
+    fun `command result of a silent success still records the exit`() {
+        val line = VfoxLog.commandResultLine(listOf("unuse", "--global", "java"), 0, 30, "")
+        assertEquals("cmd: vfox unuse --global java -> exit 0 in 30ms", line)
+    }
+
+    @Test
+    fun `command failure records that there was no exit status`() {
+        val line = VfoxLog.commandFailureLine(listOf("install", "--yes", "java@21"), 20_000, "timed out after 20000ms")
+        assertTrue(line, line.contains("FAILED in 20000ms"))
+        assertTrue(line, line.contains("timed out"))
+    }
+
+    @Test
+    fun `a long command output is cut to keep one line per call`() {
+        val line = VfoxLog.commandResultLine(listOf("search", "java"), 1, 5, "x".repeat(5_000))
+        assertTrue("a wall of output must not land in the log: ${line.length}", line.length < 400)
+    }
+
+    @Test
+    fun `every operation is described with what it will act on`() {
+        assertEquals("install java@21.0.2", VfoxLog.describe(VfoxOperation.Install("java", "21.0.2")))
+        assertEquals("uninstall java@21.0.2", VfoxLog.describe(VfoxOperation.Uninstall("java", "21.0.2")))
+        assertEquals("add-plugin dart", VfoxLog.describe(VfoxOperation.AddPlugin("dart")))
+        assertEquals("remove-plugin bun", VfoxLog.describe(VfoxOperation.RemovePlugin("bun")))
+        val select = VfoxLog.describe(
+            VfoxOperation.Select("java", "21.0.2", VfoxScope.PROJECT, activate = true, expectedDeclaration = "21"),
+        )
+        assertTrue(select, select.contains("select java@21.0.2"))
+        assertTrue(select, select.contains("scope=project"))
+        assertTrue(select, select.contains("activate"))
+        val clear = VfoxLog.describe(
+            VfoxOperation.Select("java", "21.0.2", VfoxScope.GLOBAL, activate = false, expectedDeclaration = "21"),
+        )
+        assertTrue(clear, clear.contains("clear declared=21"))
+    }
+
+    @Test
+    fun `command logs output and warnings without leaking a token`() {
+        val result = VfoxLog.commandResultLine(listOf("update", "java"), 0, 13, "done\n", "warning token=example-value\n")
+        assertTrue(result, result.endsWith("done  stderr=warning token=[redacted]"))
+    }
+
+    @Test
+    fun `environment and config logs omit arbitrary values on either stream`() {
+        for (command in listOf("env", "config")) {
+            val line = VfoxLog.commandResultLine(listOf(command), 0, 2, "CUSTOM_VALUE=sensitive", "warning: sensitive")
+            assertTrue(line, line.contains("exit 0") && line.contains("output omitted") && !line.contains("sensitive"))
+        }
+    }
+
+    @Test
+    fun `query line names the source and its answer`() {
+        val line = VfoxLog.queryLine("registry java", "GET https://example.invalid/java.json -> 200 version=0.6.7")
+        assertTrue(line, line.startsWith("query: registry java"))
+        assertTrue(line, line.contains("version=0.6.7"))
     }
 
     private fun version(sdk: String, v: String, active: Boolean = false) =

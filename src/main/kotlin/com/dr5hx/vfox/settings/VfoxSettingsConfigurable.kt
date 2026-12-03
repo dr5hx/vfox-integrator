@@ -2,6 +2,7 @@ package com.dr5hx.vfox.settings
 
 import com.dr5hx.vfox.VfoxBundle.message
 import com.dr5hx.vfox.core.VfoxCliRunner
+import com.dr5hx.vfox.core.VfoxActionExecutor
 import com.dr5hx.vfox.core.VfoxLog
 import com.dr5hx.vfox.inject.SdkInjectors
 import com.dr5hx.vfox.inject.VfoxSdkCatalog
@@ -116,7 +117,9 @@ class VfoxSettingsConfigurable : Configurable {
             writeLogFile.isSelected != state.writeLogFile
     }
 
-    override fun apply() {
+    override fun apply() = VfoxActionExecutor.plugin.run("save settings", recordStart = false, action = ::saveSettings)
+
+    private fun saveSettings() {
         val settings = VfoxSettings.getInstance()
         val state = settings.state
         state.vfoxExecutable = vfoxExecutable.text.trim()

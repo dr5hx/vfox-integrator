@@ -1,6 +1,8 @@
 package com.dr5hx.vfox.ui
 
 import com.dr5hx.vfox.VfoxBundle.message
+import com.dr5hx.vfox.core.VfoxActionExecutor
+import com.dr5hx.vfox.core.VfoxActionExecutor.Outcome
 import com.dr5hx.vfox.core.VfoxHomeLocator
 import com.dr5hx.vfox.core.VfoxLog
 import com.dr5hx.vfox.core.VfoxProjectResolver
@@ -70,6 +72,7 @@ class VfoxToolWindowFactory : ToolWindowFactory {
 }
 
 private class VfoxToolWindowPanel(private val project: Project) : Disposable {
+    private val audit = VfoxActionExecutor.plugin
     private val service = VfoxService.getInstance()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
     private var loadJob: Job? = null
@@ -127,8 +130,13 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
                 override fun update(e: AnActionEvent) { e.presentation.isEnabled = versions.isNotEmpty() && !busy }
             })
             addSeparator()
-            add(DumbAwareAction.create(message("toolwindow.action.details")) { showScanDetails() })
-            add(DumbAwareAction.create(message("toolwindow.action.openLog")) { openLog() })
+            add(DumbAwareAction.create(message("toolwindow.action.details")) {
+                audit.run("show scan details", summarize = { it }, action = ::showScanDetails)
+            })
+            add(DumbAwareAction.create(message("toolwindow.action.openLog")) {
+                // Recording a start could create a missing file before we try to open it.
+                audit.run("open log", recordStart = false, summarize = { it }, action = ::openLog)
+            })
         }
         VfoxSdkContextMenu(browser, { busy }, actions::select, { sdk -> actions.install(family = sdk) }, actions::uninstall).installOnTree(this)
         val toolbar = ActionManager.getInstance().createActionToolbar("VfoxSdkBrowser", DefaultActionGroup(add, rescanAction, more), true)
@@ -215,13 +223,21 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
     }
 
     private fun rescan() {
-        if (busy) return
+        if (busy) {
+            audit.run("manual rescan", summarize = { it }) { Outcome.skipped("tool window busy") }
+            return
+        }
         scanning = true
         setControlsEnabled(false)
         status.text = message("toolwindow.status.scanning")
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { service.rescan() } // Completion is delivered to every open window.
+                audit.runSuspending("manual rescan", summarize = { it }) {
+                    val scan = withContext(Dispatchers.IO) { service.rescan() } // Delivered to every open window.
+                    scan.error?.let { Outcome.failed(it) }
+                        ?: scan.issue?.let { Outcome.skipped(it.name) }
+                        ?: Outcome.succeeded("SDKs=${scan.sdks.size} versions=${scan.allVersions().size}")
+                }
             } finally {
                 scanning = false
                 setControlsEnabled(!busy)
@@ -229,7 +245,7 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
         }
     }
 
-    private fun showScanDetails() {
+    private fun showScanDetails(): Outcome {
         val scan = displayedScan
         val text = buildList {
             scan?.home?.let { add(message("toolwindow.path.home") + "\n" + it) }
@@ -244,24 +260,36 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
             }).apply { preferredSize = JBUI.size(440, 200) }
             override fun createActions(): Array<Action> = arrayOf(okAction)
         }.show()
+        return Outcome.succeeded(if (scan == null) "shown: not scanned" else "shown: requirements=${requirements.size}")
     }
 
-    private fun openLog() {
+    private fun openLog(): Outcome {
+        val path = VfoxLog.logFilePath()
         val file = VfoxLog.logFile()
         val virtual = file?.takeIf { it.isFile }?.let { LocalFileSystem.getInstance().refreshAndFindFileByIoFile(it) }
-        if (virtual != null) FileEditorManager.getInstance(project).openFile(virtual)
-        else Messages.showInfoMessage(project, message("toolwindow.log.missing", VfoxLog.logFilePath()), message("toolwindow.action.openLog"))
+        if (virtual != null) {
+            FileEditorManager.getInstance(project).openFile(virtual)
+            return Outcome.succeeded("opened $path")
+        }
+        Messages.showInfoMessage(project, message("toolwindow.log.missing", path), message("toolwindow.action.openLog"))
+        return Outcome.skipped("log not available: $path")
     }
 
     private fun register() {
-        if (versions.isEmpty() || busy) return
-        val counts = SdkInjectorRegistry.registerAll(versions, VfoxSettings.getInstance()::isRegistrationEnabled)
-        VfoxLog.registration(counts)
-        val failed = counts[InjectResult.FAILED] ?: 0
-        val result = message("toolwindow.register.result", counts[InjectResult.ADDED] ?: 0, counts[InjectResult.ALREADY_PRESENT] ?: 0)
-        val title = message("toolwindow.action.register")
-        if (failed > 0) Messages.showWarningDialog(project, result + "\n" + message("toolwindow.register.failed", failed, VfoxLog.logFilePath()), title)
-        else Messages.showInfoMessage(project, result, title)
+        if (versions.isEmpty() || busy) {
+            audit.run("register SDKs", summarize = { it }) { Outcome.skipped("no versions or tool window busy") }
+            return
+        }
+        audit.run("register SDKs", summarize = { it }) {
+            val counts = SdkInjectorRegistry.registerAll(versions, VfoxSettings.getInstance()::isRegistrationEnabled)
+            val failed = counts[InjectResult.FAILED] ?: 0
+            val result = message("toolwindow.register.result", counts[InjectResult.ADDED] ?: 0, counts[InjectResult.ALREADY_PRESENT] ?: 0)
+            val title = message("toolwindow.action.register")
+            if (failed > 0) Messages.showWarningDialog(project, result + "\n" + message("toolwindow.register.failed", failed, VfoxLog.logFilePath()), title)
+            else Messages.showInfoMessage(project, result, title)
+            val summary = VfoxLog.registrationLine(counts)
+            if (failed > 0) Outcome.failed(summary) else Outcome.succeeded(summary)
+        }
     }
 
     override fun dispose() = scope.cancel()

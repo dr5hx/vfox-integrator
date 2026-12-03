@@ -128,11 +128,28 @@ Two things tell you what the plugin saw, and both are on by default:
 | Mechanism | What it shows | Where |
 |---|---|---|
 | Notification | Automatic scan results with a per-SDK count | IDE notification group `vfox` |
-| Log file | Every scan in full: one line per version with its SDK, version, active flag, resolved home and environment variable names | `<IDE log dir>/vfox-integrator.log` |
+| Log file | Scan results, user operation outcomes and related vfox command output | `<IDE log dir>/vfox-integrator.log` |
 
 The log is separate from `idea.log` on purpose — it is small, it is never rotated mid-diagnosis, and
 it holds only vfox's own output, which makes "it stopped finding Java" answerable at a glance. Its
 path is shown on the settings page and *Open Log* in the tool window opens it in an editor.
+
+It records enough to reproduce a problem without re-running anything by hand:
+
+```
+[action=18c84082fd2a-4] op: install SDK java  started
+[action=18c84082fd2a-5 parent=18c84082fd2a-4] op: install java@21.0.2+13-tem  started
+[action=18c84082fd2a-5] cmd: vfox install --yes java@21.0.2+13-tem  in C:/Users/me/.version-fox
+[action=18c84082fd2a-5] cmd: vfox install --yes java@21.0.2+13-tem -> exit 0 in 412ms  Installed java@21.0.2+13-tem
+[action=18c84082fd2a-5 parent=18c84082fd2a-4] op: install java@21.0.2+13-tem  succeeded in 480ms
+[action=18c84082fd2a-4] op: install SDK java  succeeded in 2650ms  install java@21.0.2+13-tem
+```
+
+The action executor records the elapsed time and outcome of an operation. The action ID follows its
+CLI calls and diagnostics across background threads. A nested operation also records its parent ID.
+Manual scans have an action ID, so they are distinguishable from automatic scans. Each CLI call is
+recorded at launch and again with its exit status, duration and a short output summary, or with an
+error if it could not complete.
 
 Both are best-effort: a missing notification group or a read-only log directory is logged at debug
 level and otherwise ignored, so neither can break a scan.

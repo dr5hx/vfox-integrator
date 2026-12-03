@@ -28,6 +28,9 @@ import java.time.format.DateTimeFormatter
 object VfoxLog {
 
     private const val FILE_NAME = "vfox-integrator.log"
+
+    /** How much of a command's output one log line carries. The log is read by a person, not parsed. */
+    private const val TAIL_LIMIT = 200
     private val TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
     /** The log file's path, or null when the log directory could not be resolved. */
@@ -48,21 +51,72 @@ object VfoxLog {
      * triggered it.
      */
     fun scan(scan: VfoxScan) {
-        if (!VfoxSettings.getInstance().writeLogFile) return
+        if (!enabled) return
         append(scanLines(scan))
     }
 
     /** Records the outcome of registering a scan's versions. */
     fun registration(counts: Map<InjectResult, Int>) {
-        if (!VfoxSettings.getInstance().writeLogFile) return
+        if (!enabled) return
         append(listOf(registrationLine(counts)))
     }
 
     /** Records a free-form line, e.g. a build-tool integration that applied or was declined. */
     fun note(message: String) {
-        if (!VfoxSettings.getInstance().writeLogFile) return
-        append(listOf(message))
+        if (!enabled) return
+        append(listOf(logText(message)))
     }
+
+    internal data class CommandOutput(val exitCode: Int, val stdout: String, val stderr: String)
+
+    internal class CommandAborted(val failure: Exception, val stdout: String, val stderr: String) : Exception(failure)
+
+    /** The process adapter reports its result once; launch, exit and failure are logged here. */
+    internal fun runCommand(args: List<String>, directory: String?, run: () -> CommandOutput): CommandOutput {
+        val started = System.nanoTime()
+        fun elapsedMillis() = (System.nanoTime() - started) / 1_000_000
+        if (enabled) append(listOf(commandLine(args, directory)))
+        val result = try {
+            run()
+        } catch (e: CommandAborted) {
+            if (enabled) {
+                val line = commandFailureLine(args, elapsedMillis(), e.failure.message ?: e.failure.javaClass.simpleName)
+                append(listOf(line + outputSummary(args, e.stdout, e.stderr)))
+            }
+            throw e.failure
+        } catch (e: Exception) {
+            if (enabled) append(listOf(commandFailureLine(args, elapsedMillis(), e.message ?: e.javaClass.simpleName)))
+            throw e
+        }
+        if (enabled) append(listOf(commandResultLine(args, result.exitCode, elapsedMillis(), result.stdout, result.stderr)))
+        return result
+    }
+
+    /** Records lifecycle lines, which already carry their own action context. */
+    internal fun action(line: String) {
+        if (enabled) append(listOf(line), correlate = false)
+    }
+
+    /** Records a metadata lookup — a registry fetch, a plugin's own info, the label cache. */
+    fun query(source: String, detail: String) {
+        if (!enabled) return
+        append(listOf(queryLine(source, detail)))
+    }
+
+    /**
+     * Whether logging is on.
+     *
+     * Read defensively: the CLI runner and the scanner also run in the plain unit tests, where there
+     * is no application and so no settings service. Logging is decoration and must never be the
+     * reason a vfox call or a scan fails.
+     */
+    private val enabled: Boolean
+        get() = try {
+            VfoxSettings.getInstance().writeLogFile
+        } catch (e: Exception) {
+            thisLogger().debug("vfox: log setting unavailable", e)
+            false
+        }
 
     /** One aligned line per version: SDK, version, active flag, and resolved home. */
     internal fun versionLine(version: VfoxSdkVersion): String = buildString {
@@ -105,6 +159,46 @@ object VfoxLog {
         return "register: $added added, $present already present, $skipped skipped, $failed failed"
     }
 
+    /** The line recording a command launch, and the directory vfox runs in. */
+    internal fun commandLine(args: List<String>, directory: String?): String =
+        "cmd: vfox " + logText(args.joinToString(" ")) + (directory?.let { "  in ${logText(it)}" } ?: "")
+
+    /** The line recording a command's exit: status and duration, plus the tail of what it printed. */
+    internal fun commandResultLine(
+        args: List<String>, exitCode: Int, elapsedMillis: Long, output: String, stderr: String = "",
+    ): String = commandLine(args, null) + " -> exit $exitCode in ${elapsedMillis}ms" + outputSummary(args, output, stderr)
+
+    private fun outputSummary(args: List<String>, stdout: String, stderr: String): String {
+        // These commands can return arbitrary values with names the redactor cannot recognize.
+        if (args.firstOrNull() == "config" || args.firstOrNull() == "env") {
+            return "  output omitted (configuration/environment)"
+        }
+        fun tail(stream: String) = stream.lineSequence().map { cleanVfoxOutput(it).trim() }
+            .lastOrNull { it.isNotEmpty() }?.let { logText(it, TAIL_LIMIT) }.orEmpty()
+        val stdoutTail = tail(stdout)
+        val stderrTail = tail(stderr)
+        return (if (stdoutTail.isEmpty()) "" else "  $stdoutTail") +
+            (if (stderrTail.isEmpty()) "" else "  stderr=$stderrTail")
+    }
+
+    /** The line recording a command that did not exit normally. */
+    internal fun commandFailureLine(args: List<String>, elapsedMillis: Long, message: String): String =
+        commandLine(args, null) + " -> FAILED in ${elapsedMillis}ms  " + logText(message, TAIL_LIMIT)
+
+    /** A one-line rendering of an operation, so the log names what vfox was asked to do. */
+    internal fun describe(operation: VfoxOperation): String = when (operation) {
+        is VfoxOperation.Select ->
+            "select ${operation.sdk}@${operation.version} scope=${operation.scope.name.lowercase()} " +
+                (if (operation.activate) "activate" else "clear declared=${operation.expectedDeclaration}")
+        is VfoxOperation.Install -> "install ${operation.sdk}@${operation.version}"
+        is VfoxOperation.Uninstall -> "uninstall ${operation.sdk}@${operation.version}"
+        is VfoxOperation.AddPlugin -> "add-plugin ${operation.sdk}"
+        is VfoxOperation.RemovePlugin -> "remove-plugin ${operation.sdk}"
+    }
+
+    /** The line recording a metadata lookup and its answer. */
+    internal fun queryLine(source: String, detail: String): String = "query: ${logText(source)}  ${logText(detail)}"
+
     /**
      * Appends [lines] to [file], each stamped with the current time, creating the file if needed.
      *
@@ -131,8 +225,9 @@ object VfoxLog {
     }
 
     /** Appends [lines] to the log file. Never throws. */
-    private fun append(lines: List<String>) {
+    private fun append(lines: List<String>, correlate: Boolean = true) {
         val file = logFile() ?: return
-        writeTo(file, lines)
+        val id = if (correlate) VfoxActionExecutor.plugin.currentId else null
+        writeTo(file, if (id == null) lines else lines.map { "[action=$id] $it" })
     }
 }

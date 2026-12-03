@@ -4,6 +4,8 @@ import com.dr5hx.vfox.VfoxBundle.message
 import com.dr5hx.vfox.VfoxStartupActivity
 import com.dr5hx.vfox.core.VfoxCliRunner
 import com.dr5hx.vfox.core.VfoxInstallation
+import com.dr5hx.vfox.core.VfoxActionExecutor
+import com.dr5hx.vfox.core.VfoxActionExecutor.Outcome
 import com.dr5hx.vfox.core.VfoxManagement
 import com.dr5hx.vfox.core.VfoxOperation
 import com.dr5hx.vfox.core.VfoxService
@@ -36,21 +38,24 @@ internal class VfoxToolWindowActions(
     var running = false
         private set
 
-    fun select(operation: VfoxOperation.Select) = start { _, _ -> operation }
+    private val actions = VfoxActionExecutor.plugin
 
-    fun uninstall(sdk: String, version: String) = start { _, _ -> VfoxOperation.Uninstall(sdk, version) }
+    fun select(operation: VfoxOperation.Select) = start(VfoxActionExecutor.nameOf(operation)) { _, _ -> operation }
 
-    fun plugins() = start { installation, cli ->
+    fun uninstall(sdk: String, version: String) = start("uninstall $sdk@$version") { _, _ -> VfoxOperation.Uninstall(sdk, version) }
+
+    fun plugins() = start("manage plugins") { installation, cli ->
         val plugins = withContext(Dispatchers.IO) { installation.plugins() }
         pluginChooser(installation, cli, plugins)
     }
 
-    private fun pluginChooser(installation: VfoxInstallation, cli: VfoxManagement, plugins: List<String>) =
+    private suspend fun pluginChooser(installation: VfoxInstallation, cli: VfoxManagement, plugins: List<String>): VfoxOperation? =
         choosePluginOperation(project, plugins, installation::pluginInfo, installation::registryVersion) {
             cli.availablePlugins(installation.workingDirectory)
         }
 
-    fun install(family: String? = null, preferredSdk: String? = null) = start { installation, cli ->
+    fun install(family: String? = null, preferredSdk: String? = null) =
+        start("install SDK${(family ?: preferredSdk)?.let { " $it" }.orEmpty()}") { installation, cli ->
         val plugins = withContext(Dispatchers.IO) { installation.plugins() }
         val add = when {
             family != null && family !in plugins -> {
@@ -75,22 +80,35 @@ internal class VfoxToolWindowActions(
         }
     }
 
-    private fun start(choose: suspend (VfoxInstallation, VfoxManagement) -> VfoxOperation?) {
-        if (running) return
+    private fun start(
+        name: String,
+        noChoice: Outcome = Outcome.cancelled("no operation chosen"),
+        choose: suspend (VfoxInstallation, VfoxManagement) -> VfoxOperation?,
+    ) {
+        if (running) {
+            actions.run(name, summarize = { it }) { Outcome.skipped("another operation is running") }
+            return
+        }
         running = true
         stateChanged()
         scope.launch {
             try {
-                val configured = VfoxSettings.getInstance().state.vfoxExecutable
-                val (installation, cli) = withContext(Dispatchers.IO) {
-                    val executable = VfoxCliRunner.locateExecutable(configured) ?: error(message("manage.noExecutable"))
-                    VfoxInstallation(runner = VfoxCliRunner(executable)) to VfoxManagement(executable)
+                actions.runSuspending(name, summarize = { it }) {
+                    val (installation, cli) = withContext(Dispatchers.IO) {
+                        val configured = VfoxSettings.getInstance().state.vfoxExecutable
+                        val found = VfoxCliRunner.locateExecutable(configured) ?: error(message("manage.noExecutable"))
+                        VfoxInstallation(runner = VfoxCliRunner(found)) to VfoxManagement(found)
+                    }
+                    val operation = choose(installation, cli) ?: return@runSuspending noChoice
+                    val removedVersions = if (operation is VfoxOperation.RemovePlugin) {
+                        withContext(Dispatchers.IO) { installation.storedVersions(operation.sdk) }
+                    } else emptySet()
+                    if (!confirm(operation, removedVersions)) {
+                        return@runSuspending Outcome.cancelled("confirmation declined: ${VfoxActionExecutor.nameOf(operation)}")
+                    }
+                    perform(operation, installation, cli, removedVersions)
+                    Outcome.succeeded(VfoxActionExecutor.nameOf(operation))
                 }
-                val operation = choose(installation, cli) ?: return@launch
-                val removedVersions = if (operation is VfoxOperation.RemovePlugin) {
-                    withContext(Dispatchers.IO) { installation.storedVersions(operation.sdk) }
-                } else emptySet()
-                if (confirm(operation, removedVersions)) perform(operation, installation, cli, removedVersions)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -113,7 +131,10 @@ internal class VfoxToolWindowActions(
         return Messages.showOkCancelDialog(project, description, title, title, Messages.getCancelButton(), Messages.getWarningIcon()) == Messages.OK
     }
 
-    private suspend fun perform(operation: VfoxOperation, installation: VfoxInstallation, cli: VfoxManagement, confirmed: Set<String>) {
+    private suspend fun perform(operation: VfoxOperation, installation: VfoxInstallation, cli: VfoxManagement, confirmed: Set<String>) =
+        actions.runSuspending(VfoxActionExecutor.nameOf(operation)) { apply(operation, installation, cli, confirmed) }
+
+    private suspend fun apply(operation: VfoxOperation, installation: VfoxInstallation, cli: VfoxManagement, confirmed: Set<String>) {
         val projectDirectory = project.basePath?.let(::File)
         withBackgroundProgress(project, operation.title()) {
             // A second IDE window can hold a stale selection or removal confirmation while the first is working.
