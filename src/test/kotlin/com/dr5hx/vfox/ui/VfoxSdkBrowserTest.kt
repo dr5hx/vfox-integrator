@@ -5,9 +5,11 @@ import com.dr5hx.vfox.core.VfoxOperation
 import com.dr5hx.vfox.core.VfoxProjectResolver.Requirement
 import com.dr5hx.vfox.model.VfoxScope
 import com.dr5hx.vfox.model.VfoxSdkVersion
+import com.intellij.ide.util.PropertiesComponent
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.SimpleColoredComponent
 import com.intellij.ui.components.ActionLink
+import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import java.awt.event.MouseEvent
 import javax.swing.Icon
@@ -55,8 +57,8 @@ class VfoxSdkBrowserTest : BasePlatformTestCase() {
         assertTrue(rowName(tree, node).contains(message("toolwindow.detail.bothActive")))
         assertEquals(current.version, row(tree, node).getCharSequence(false).toString())
         val links = UIUtil.findComponentsOfType(browser.component.secondComponent, ActionLink::class.java)
-        links.single { it.text == message("manage.clearGlobal") }.doClick()
-        links.single { it.text == message("manage.clearProject") }.doClick()
+        links.single { it.accessibleContext.accessibleName == message("manage.clearGlobal") }.doClick()
+        links.single { it.accessibleContext.accessibleName == message("manage.clearProject") }.doClick()
         assertEquals(listOf(
             VfoxOperation.Select("nodejs", "22", VfoxScope.GLOBAL, false),
             VfoxOperation.Select("nodejs", "22", VfoxScope.PROJECT, false),
@@ -70,11 +72,11 @@ class VfoxSdkBrowserTest : BasePlatformTestCase() {
         val browser = VfoxSdkBrowser { commands.add(it) }
         browser.update(listOf(requested), requirements, emptyList(), projectAvailable = true)
         val links = UIUtil.findComponentsOfType(browser.component.secondComponent, ActionLink::class.java)
-        links.single { it.text == message("manage.setProject") }.doClick()
+        links.single { it.accessibleContext.accessibleName == message("manage.setProject") }.doClick()
         assertEquals(VfoxOperation.Select("nodejs", "18", VfoxScope.PROJECT, true), commands.single())
         browser.update(listOf(requested), requirements, emptyList(), projectAvailable = false)
         assertFalse(UIUtil.findComponentsOfType(browser.component.secondComponent, ActionLink::class.java)
-            .single { it.text == message("manage.setProject") }.isEnabled)
+            .single { it.accessibleContext.accessibleName == message("manage.setProject") }.isEnabled)
     }
 
     fun testLocalVersionPrefixCanBeClearedWithoutClaimingAnExactActivation() {
@@ -90,8 +92,84 @@ class VfoxSdkBrowserTest : BasePlatformTestCase() {
         assertFalse(text.contains(message("toolwindow.detail.projectActive")))
         assertNull(rendered.icon)
         UIUtil.findComponentsOfType(browser.component.secondComponent, ActionLink::class.java)
-            .single { it.text == message("manage.clearDeclaration") }.doClick()
+            .single { it.accessibleContext.accessibleName == message("manage.clearDeclaration") }.doClick()
         assertEquals(VfoxOperation.Select("nodejs", "18.20.8", VfoxScope.PROJECT, false, "18"), commands.single())
+    }
+
+    fun testDockWidthRearrangesThePanesWithoutChangingSelectionOrStoredProportions() {
+        val properties = PropertiesComponent.getInstance()
+        val narrowKey = "vfox.sdkBrowser.split"
+        val wideKey = "vfox.sdkBrowser.split.wide"
+        val saved = listOf(narrowKey, wideKey).associateWith { properties.getValue(it) }
+        try {
+            properties.setValue(narrowKey, "0.61")
+            properties.setValue(wideKey, "0.41")
+            val browser = VfoxSdkBrowser()
+            browser.update(listOf(current, requested), requirements)
+            val split = browser.component
+            val initial = browser.tree.selectionPath
+            split.setSize(JBUI.scale(350), JBUI.scale(580))
+            split.doLayout()
+            assertTrue(split.orientation)
+            assertTrue(split.firstComponent.y < split.secondComponent.y)
+            split.setSize(JBUI.scale(740), JBUI.scale(520))
+            split.doLayout()
+            assertFalse(split.orientation)
+            assertTrue(split.firstComponent.x < split.secondComponent.x)
+            assertEquals(0.41f, split.proportion, 0.001f)
+            assertEquals(initial, browser.tree.selectionPath)
+            split.setSize(JBUI.scale(350), JBUI.scale(580))
+            split.doLayout()
+            assertTrue(split.orientation)
+            assertEquals(0.61f, split.proportion, 0.001f)
+            assertSame(requested, browser.selectedVersion)
+        } finally {
+            saved.forEach { (key, value) -> if (value == null) properties.unsetValue(key) else properties.setValue(key, value) }
+        }
+    }
+
+    fun testNarrowListCompactsBadgesWithoutHidingTheFullTooltip() {
+        val browser = VfoxSdkBrowser()
+        val installed = requested.copy(version = "18.20.8")
+        val local = Requirement("nodejs", "18", resolved = installed.version)
+        browser.update(listOf(installed), listOf(local), listOf(local), true, listOf(local))
+        val tree = browser.tree
+        tree.setSize(JBUI.scale(350), JBUI.scale(300))
+        val path = tree.selectionPath!!
+        val rendered = row(tree, path.lastPathComponent as DefaultMutableTreeNode)
+        val text = rendered.getCharSequence(false).toString()
+        assertTrue(text, text.contains(message("browser.badge.both")))
+        assertFalse(text, text.contains(message("browser.globalDeclaration")))
+        val bounds = tree.getPathBounds(path)!!
+        val tip = tree.getToolTipText(MouseEvent(tree, MouseEvent.MOUSE_MOVED, 0, 0, bounds.x, bounds.y, 0, false))!!
+        assertTrue(tip, tip.contains(message("browser.globalDeclaration")) && tip.contains(message("toolwindow.detail.requested")))
+        assertTrue(tree.scrollableTracksViewportWidth)
+        assertEquals(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER, (browser.component.firstComponent as JScrollPane).horizontalScrollBarPolicy)
+    }
+
+    fun testPrefixActionsAreGroupedWithTheMatchingScopeAndUseShortVisibleLabels() {
+        val selected = mutableListOf<VfoxOperation.Select>()
+        val browser = VfoxSdkBrowser { selected.add(it) }
+        val installed = requested.copy(version = "18.20.8")
+        val declared = Requirement("nodejs", "18", resolved = installed.version)
+        browser.update(listOf(installed), listOf(declared), listOf(declared), true, listOf(declared))
+        val links = UIUtil.findComponentsOfType(browser.component.secondComponent, ActionLink::class.java)
+        fun link(key: String) = links.single { it.accessibleContext.accessibleName == message(key) }
+        val projectPin = link("manage.setProject")
+        val projectClear = link("manage.clearDeclaration")
+        val globalPin = link("manage.setGlobal")
+        val globalClear = link("manage.clearGlobalDeclaration")
+        assertEquals(message("browser.scope.pin"), projectPin.text)
+        assertEquals(message("browser.scope.clear"), globalClear.text)
+        assertSame(projectPin.parent, projectClear.parent)
+        assertSame(globalPin.parent, globalClear.parent)
+        assertNotSame(projectPin.parent, globalPin.parent)
+        projectPin.doClick()
+        globalClear.doClick()
+        assertEquals(listOf(
+            VfoxOperation.Select("nodejs", installed.version, VfoxScope.PROJECT, true),
+            VfoxOperation.Select("nodejs", installed.version, VfoxScope.GLOBAL, false, "18"),
+        ), selected)
     }
 
     fun testRefreshRestoresExpansionAndSelectionWhenTheActiveVersionChanges() {
@@ -184,7 +262,9 @@ class VfoxSdkBrowserTest : BasePlatformTestCase() {
             VfoxScopeAction(message("manage.clearGlobalDeclaration"), VfoxOperation.Select("nodejs", "22.1", VfoxScope.GLOBAL, false, "22"), true),
         ), actions)
         val links = UIUtil.findComponentsOfType(browser.component.secondComponent, ActionLink::class.java)
-        for (action in actions) assertEquals(action.enabled, links.single { it.text == action.label }.isEnabled)
+        for (action in actions) {
+            assertEquals(action.enabled, links.single { it.accessibleContext.accessibleName == action.label }.isEnabled)
+        }
         assertEquals(message("manage.projectUnavailable"), links.single { !it.isEnabled }.toolTipText)
         browser.setActionsEnabled(false)
         assertTrue(browser.scopeActions(installed).none { it.enabled })

@@ -37,6 +37,11 @@ dependencies {
         // `PythonSdkType` only as a string and resolves it at run time, so no product-specific plan
         // (PythonCore) is required to compile.
         plugin("org.jetbrains.plugins.go", "262.11879.100")
+
+        // Compile/test against the optional Deno and Terraform and HCL project settings adapters.
+        // Both Marketplace releases declare compatibility with the 262 compile-time target.
+        plugin("deno", "262.9437.22")
+        plugin("org.intellij.plugins.hcl", "262.11879.74")
     }
 }
 

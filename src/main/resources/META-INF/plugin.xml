@@ -22,18 +22,22 @@
                 Before a plugin is removed, review the versions that will be removed with it.</li>
             <li>Offers each installed
                 version as an IDE SDK where the IDE models one (Java, Kotlin, Python, Go, Node.js),
-                wires the build tools (Maven, Gradle), and puts the rest — Rust, Ruby, Deno, Zig,
+                wires the build tools (Maven, Gradle, Terraform), and puts the rest — Rust, Ruby, Zig,
                 and the other toolchains with no IDE SDK model — onto <code>PATH</code> so their
                 command line works inside the IDE.</li>
             <li>Pre-selects the version declared by the project's <code>.vfox.toml</code> /
                 <code>.tool-versions</code> / legacy version files.</li>
             <li>Puts vfox's <code>PATH</code> and variables into the built-in terminal, offers a
-                vfox JDK to Gradle, points Maven's home at a vfox Maven, and adds vfox variables to
-                Run/Debug configuration environments.</li>
-            <li>Lists what it found in a <code>vfox</code> tool window and a dedicated log file.</li>
+                vfox JDK to Gradle, and adds vfox variables to Run/Debug configuration environments.
+                With separate opt-ins, applies the project's declared Maven home and local Gradle
+                distribution without replacing its Wrapper. Other opt-ins set the declared Deno and
+                Terraform executable paths in the corresponding IDE plugins.</li>
+            <li>Offers local path candidates for manual setup without registering SDKs or changing
+                project settings. Lists what it found in a <code>vfox</code> tool window and a
+                dedicated log file.</li>
         </ul>
         Works in IntelliJ IDEA, WebStorm, PyCharm, GoLand, DataGrip and other IntelliJ Platform
-        products; each integration is enabled only where the bundled plugin it needs is present.
+        products; each integration is enabled only where its required IDE plugin is enabled.
     ]]></description>
 
     <!-- Always present in every IntelliJ Platform product. -->
@@ -51,6 +55,8 @@
     <depends optional="true" config-file="vfox-terminal.xml">org.jetbrains.plugins.terminal</depends>
     <depends optional="true" config-file="vfox-gradle.xml">com.intellij.gradle</depends>
     <depends optional="true" config-file="vfox-maven.xml">org.jetbrains.idea.maven</depends>
+    <depends optional="true" config-file="vfox-deno.xml">deno</depends>
+    <depends optional="true" config-file="vfox-terraform.xml">org.intellij.plugins.hcl</depends>
 
     <resource-bundle>messages.VfoxBundle</resource-bundle>
 

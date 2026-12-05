@@ -6,13 +6,11 @@ import com.dr5hx.vfox.core.VfoxLog
 import com.dr5hx.vfox.core.VfoxService
 import com.dr5hx.vfox.inject.InjectResult
 import com.dr5hx.vfox.inject.SdkInjectorRegistry
-import com.dr5hx.vfox.inject.VfoxProjectSdks
+import com.dr5hx.vfox.inject.VfoxProjectSync
 import com.dr5hx.vfox.inject.VfoxSdkCatalog
-import com.dr5hx.vfox.inject.VfoxProjectInitializer
 import com.dr5hx.vfox.model.VfoxScan
 import com.dr5hx.vfox.settings.VfoxSettings
 import com.dr5hx.vfox.ui.VfoxNotifier
-import kotlinx.coroutines.CancellationException
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
@@ -26,10 +24,8 @@ import kotlinx.coroutines.withContext
  * Runs as a [ProjectActivity] so it executes off the EDT and can be cancelled; it is deliberately
  * cheap when there is nothing to do (no vfox, or no enabled integrations).
  *
- * Registration is followed by the [VfoxProjectInitializer]s — the per-project integrations that have
- * to act *after* the SDKs exist (pointing the project's Node.js interpreter at the version it
- * declares, for instance). They run here rather than as their own start-up activities so they cannot
- * race the registration they depend on.
+ * [VfoxProjectSync] runs after SDK registration so project settings never race the inventory or
+ * the SDK tables they depend on.
  */
 class VfoxStartupActivity : ProjectActivity {
 
@@ -53,14 +49,14 @@ class VfoxStartupActivity : ProjectActivity {
                 thisLogger().info("vfox: nothing to register ($it)")
                 VfoxNotifier.reportScan(scan, project = project)
             }
-            refreshIntegrations(project)
+            VfoxProjectSync.refresh(project)
             return
         }
 
         val offered = VfoxSdkCatalog.registrablePlugins()
         if (settings.allRegistrationsDisabled(offered)) {
             skipRegistration("all SDK registrations disabled")
-            refreshIntegrations(project)
+            VfoxProjectSync.refresh(project)
             return
         }
 
@@ -77,7 +73,7 @@ class VfoxStartupActivity : ProjectActivity {
                 "${counts[InjectResult.ALREADY_PRESENT] ?: 0} already present"
         )
         VfoxNotifier.reportScan(scan, registered = counts, project = project)
-        refreshIntegrations(project)
+        VfoxProjectSync.refresh(project)
     }
 
     private fun skipRegistration(reason: String) {
@@ -95,23 +91,5 @@ class VfoxStartupActivity : ProjectActivity {
             }
         }
 
-        /** Apply the enabled project defaults after a rescan and any opted-in SDK registration.
-         * Call from IO without a read action. The initializers perform IDE writes on the EDT.
-         */
-        suspend fun refreshIntegrations(project: Project) {
-            if (project.isDisposed || !VfoxSettings.getInstance().applyProjectSdkDefaults) return
-            val basePath = project.basePath ?: return
-            val homes = VfoxProjectSdks.declaredHomes(basePath, VfoxService.getInstance().versions())
-            if (homes.isEmpty()) return
-            for (initializer in VfoxProjectInitializer.all()) {
-                try {
-                    initializer.apply(project, homes)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    thisLogger().debug("vfox: project initializer ${initializer.javaClass.name} failed", e)
-                }
-            }
-        }
     }
 }

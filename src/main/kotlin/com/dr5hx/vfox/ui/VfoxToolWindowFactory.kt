@@ -2,6 +2,7 @@ package com.dr5hx.vfox.ui
 
 import com.dr5hx.vfox.VfoxBundle.message
 import com.dr5hx.vfox.VfoxStartupActivity
+import com.dr5hx.vfox.buildtools.VfoxMavenWrapper
 import com.dr5hx.vfox.core.VfoxActionExecutor
 import com.dr5hx.vfox.core.VfoxActionExecutor.Outcome
 import com.dr5hx.vfox.core.VfoxHomeLocator
@@ -13,6 +14,7 @@ import com.dr5hx.vfox.core.projectScopeAvailable
 import com.dr5hx.vfox.inject.InjectResult
 import com.dr5hx.vfox.inject.SdkInjectorRegistry
 import com.dr5hx.vfox.inject.VfoxCandidates
+import com.dr5hx.vfox.inject.VfoxProjectSync
 import com.dr5hx.vfox.model.VfoxScan
 import com.dr5hx.vfox.model.VfoxScanIssue
 import com.dr5hx.vfox.model.VfoxSdkVersion
@@ -58,6 +60,7 @@ import java.awt.event.ContainerAdapter
 import java.awt.event.ContainerEvent
 import java.io.File
 import javax.swing.Action
+import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.JPanel
 
@@ -82,13 +85,17 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
     private var versions = emptyList<VfoxSdkVersion>()
     private var requirements = emptyList<VfoxProjectResolver.Requirement>()
     private var displayedScan: VfoxScan? = null
+    private var hasMavenWrapper = false
 
-    private val browser: VfoxSdkBrowser = VfoxSdkBrowser { op -> if (!busy) actions.select(op) }
+    private val browser: VfoxSdkBrowser = VfoxSdkBrowser(
+        onShowManualCandidates = { version -> if (!busy) actions.showManualCandidates(version) },
+        onSelect = { op -> if (!busy) actions.select(op) },
+    )
     private val actions = VfoxToolWindowActions(project, scope, service) { setControlsEnabled(!busy) }
     private val heading = JBLabel(message("toolwindow.installed")).apply { font = JBFont.h3() }
     private val status = JBLabel().apply {
         foreground = JBUI.CurrentTheme.ContextHelp.FOREGROUND
-        border = JBUI.Borders.emptyLeft(8)
+        isVisible = false
     }
     private val empty = selectableText("", message("toolwindow.installed")).apply { wrapStyleWord = true }
     private val emptyInstall = ActionLink(message("manage.install")) { if (!busy) actions.install() }
@@ -117,15 +124,10 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
             override fun update(e: AnActionEvent) { e.presentation.isEnabled = !busy }
         }
         rescanAction.registerCustomShortcutSet(KeymapUtil.getActiveKeymapShortcuts(IdeActions.ACTION_REFRESH), component, this)
-        val install = command(message("manage.install")) { actions.install(preferredSdk = browser.selectedSdk) }
-        val plugins = command(message("manage.plugins")) { actions.plugins() }
-        val add = DefaultActionGroup(message("manage.addMenu"), true).apply {
-            templatePresentation.icon = AllIcons.General.Add
-            add(install)
-            add(plugins)
-        }
+        val install = command(message("manage.install"), AllIcons.General.Add) { actions.install(preferredSdk = browser.selectedSdk) }
         val more = DefaultActionGroup(message("toolwindow.action.more"), true).apply {
             templatePresentation.icon = AllIcons.Actions.More
+            add(command(message("manage.plugins")) { actions.plugins() })
             add(object : DumbAwareAction(message("toolwindow.action.register")) {
                 override fun actionPerformed(e: AnActionEvent) = register()
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT
@@ -141,8 +143,9 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
             })
         }
         VfoxSdkContextMenu(browser, { busy }, actions::select, { sdk -> actions.install(family = sdk) }, actions::uninstall,
-            actions::updatePlugin).installOnTree(this)
-        val toolbar = ActionManager.getInstance().createActionToolbar("VfoxSdkBrowser", DefaultActionGroup(add, rescanAction, more), true)
+            actions::updatePlugin, { hasMavenWrapper }, actions::updateMavenWrapper,
+            actions::showManualCandidates).installOnTree(this)
+        val toolbar = ActionManager.getInstance().createActionToolbar("VfoxSdkBrowser", DefaultActionGroup(install, rescanAction, more), true)
         toolbar.targetComponent = component
         toolbar.setReservePlaceAutoPopupIcon(false)
         // Native toolbar buttons already handle Space and paint focus. Include them in Tab traversal.
@@ -152,14 +155,15 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
             }
         })
         toolbar.component.components.filter { it is ActionButtonComponent }.forEach { it.isFocusable = true }
-        val summary = JPanel(BorderLayout()).apply {
+        val summary = JPanel(VerticalLayout(JBUI.scale(2))).apply {
             isOpaque = false
-            add(heading, BorderLayout.WEST)
-            add(status, BorderLayout.CENTER)
+            border = JBUI.Borders.emptyRight(8)
+            add(heading)
+            add(status)
         }
         component.add(JPanel(BorderLayout()).apply {
             val separator = JBUI.CurrentTheme.CustomFrameDecorations.separatorForeground()
-            border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(separator), JBUI.Borders.empty(4, 12, 4, 4))
+            border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(separator), JBUI.Borders.empty(8, 12, 8, 4))
             add(summary, BorderLayout.CENTER)
             add(toolbar.component, BorderLayout.EAST)
         }, BorderLayout.NORTH)
@@ -172,10 +176,15 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
         render(service.lastScan())
     }
 
-    private fun command(title: String, perform: () -> Unit): DumbAwareAction = object : DumbAwareAction(title) {
+    private fun command(title: String, icon: Icon? = null, perform: () -> Unit): DumbAwareAction = object : DumbAwareAction(title, null, icon) {
         override fun getActionUpdateThread() = ActionUpdateThread.EDT
         override fun update(e: AnActionEvent) { e.presentation.isEnabled = !busy }
         override fun actionPerformed(e: AnActionEvent) { if (!busy) perform() }
+    }
+
+    private fun showStatus(value: String) {
+        status.text = value
+        status.isVisible = value.isNotEmpty()
     }
 
     private fun setControlsEnabled(enabled: Boolean) {
@@ -189,11 +198,11 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
         setControlsEnabled(false)
         if (scan == null || scan.isEmpty) {
             displayedScan = scan
+            hasMavenWrapper = false
             requirements = emptyList()
             versions = emptyList()
             browser.update(emptyList(), emptyList())
-            heading.text = message("toolwindow.installed")
-            status.text = ""
+            showStatus("")
             empty.text = scan?.userMessage() ?: message(if (scan == null) "toolwindow.status.notScanned" else "toolwindow.empty")
             empty.caretPosition = 0
             emptyInstall.isVisible = scan != null && scan.issue != VfoxScanIssue.HOME_NOT_FOUND
@@ -201,26 +210,28 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
             cards.show(body, "empty")
             return
         }
-        status.text = message("toolwindow.status.scanning")
+        showStatus(message("toolwindow.status.scanning"))
         val basePath = project.basePath
         val installed = scan.allVersions()
         loadJob = scope.launch {
             // Reading version files and resolving junctions can block on disk.
-            val (rows, requested, direct) = withContext(Dispatchers.IO) {
+            val (projectView, wrapper) = withContext(Dispatchers.IO) {
                 val resolver = VfoxProjectResolver()
                 val directory = basePath?.let(::File)?.takeIf { projectScopeAvailable(it, VfoxHomeLocator().locateUserHome()) }
                 val links = directory?.let { resolver.projectCandidates(it.path, installed) }.orEmpty()
                 val declarations = directory?.let { resolver.projectSelections(it.path, installed, links) }.orEmpty()
-                Triple(VfoxCandidates.distinctByRealPath(installed + links), declarations, directory?.let(resolver::localSelections))
+                Triple(VfoxCandidates.distinctByRealPath(installed + links), declarations, directory?.let(resolver::localSelections)) to
+                    (directory?.resolve(VfoxMavenWrapper.PROPERTIES_PATH)?.isFile == true)
             }
+            val (rows, requested, direct) = projectView
             displayedScan = scan
+            hasMavenWrapper = wrapper
             versions = rows
             requirements = requested
             val globals = scan.sdks.mapNotNull { sdk -> sdk.globalDeclaration?.let { VfoxProjectResolver.Requirement(sdk.name, it) } }
             browser.update(rows, requested, direct.orEmpty(), direct != null, globals)
             setControlsEnabled(!actions.running && !scanning)
-            heading.text = message("toolwindow.sdkCount", rows.distinctBy { it.sdk }.size)
-            status.text = message("toolwindow.versionCount", rows.size)
+            showStatus(message("toolwindow.sdkCount", rows.distinctBy { it.sdk }.size) + " · " + message("toolwindow.versionCount", rows.size))
             cards.show(body, "versions")
         }
     }
@@ -232,17 +243,16 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
         }
         scanning = true
         setControlsEnabled(false)
-        status.text = message("toolwindow.status.scanning")
+        showStatus(message("toolwindow.status.scanning"))
         scope.launch {
             try {
                 audit.runSuspending("manual rescan", summarize = { it }) {
                     val (scan, failedRegistrations) = withContext(Dispatchers.IO) {
                         val result = service.rescan() // Completion is delivered to every open window.
                         val failed = if (VfoxSettings.getInstance().applyProjectSdkDefaults) {
-                            val counts = VfoxStartupActivity.registerScan(project, result)
-                            VfoxStartupActivity.refreshIntegrations(project)
-                            counts[InjectResult.FAILED] ?: 0
+                            VfoxStartupActivity.registerScan(project, result)[InjectResult.FAILED] ?: 0
                         } else 0
+                        VfoxProjectSync.refresh(project)
                         result to failed
                     }
                     val summary = "SDKs=${scan.sdks.size} versions=${scan.allVersions().size}"
@@ -301,7 +311,7 @@ private class VfoxToolWindowPanel(private val project: Project) : Disposable {
                     val failed = counts[InjectResult.FAILED] ?: 0
                     val result = message("toolwindow.register.result", counts[InjectResult.ADDED] ?: 0, counts[InjectResult.ALREADY_PRESENT] ?: 0)
                     val title = message("toolwindow.action.register")
-                    launch(Dispatchers.IO) { VfoxStartupActivity.refreshIntegrations(project) }
+                    launch { VfoxProjectSync.refresh(project) }
                     if (failed > 0) Messages.showWarningDialog(project, result + "\n" + message("toolwindow.register.failed", failed, VfoxLog.logFilePath()), title)
                     else Messages.showInfoMessage(project, result, title)
                     val summary = VfoxLog.registrationLine(counts)

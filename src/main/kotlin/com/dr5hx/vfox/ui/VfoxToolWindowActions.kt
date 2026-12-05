@@ -1,7 +1,7 @@
 package com.dr5hx.vfox.ui
 
 import com.dr5hx.vfox.VfoxBundle.message
-import com.dr5hx.vfox.VfoxStartupActivity
+import com.dr5hx.vfox.buildtools.VfoxMavenWrapperUpdate
 import com.dr5hx.vfox.core.VfoxCliRunner
 import com.dr5hx.vfox.core.VfoxInstallation
 import com.dr5hx.vfox.core.VfoxActionExecutor
@@ -10,9 +10,12 @@ import com.dr5hx.vfox.core.VfoxManagement
 import com.dr5hx.vfox.core.VfoxOperation
 import com.dr5hx.vfox.core.VfoxService
 import com.dr5hx.vfox.inject.SdkInjectorRegistry
+import com.dr5hx.vfox.inject.VfoxProjectSync
 import com.dr5hx.vfox.model.VfoxScope
+import com.dr5hx.vfox.model.VfoxSdkVersion
 import com.dr5hx.vfox.settings.VfoxSettings
 import com.intellij.platform.ide.progress.withBackgroundProgress
+import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -25,6 +28,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.awt.datatransfer.StringSelection
 import java.io.File
 
 /** Connects the tool window's user gestures to vfox. All disk and process work runs off the EDT. */
@@ -42,6 +46,30 @@ internal class VfoxToolWindowActions(
     fun select(operation: VfoxOperation.Select) = start(VfoxActionExecutor.nameOf(operation)) { _, _ -> operation }
 
     fun uninstall(sdk: String, version: String) = start("uninstall $sdk@$version") { _, _ -> VfoxOperation.Uninstall(sdk, version) }
+
+    fun updateMavenWrapper(version: String) = startAction("update Maven Wrapper maven@$version") {
+        val title = message("mavenWrapper.title")
+        val result = VfoxMavenWrapperUpdate.update(project, version) { from, to ->
+            Messages.showOkCancelDialog(project, message("mavenWrapper.confirm", from, to), title,
+                message("mavenWrapper.update"), Messages.getCancelButton(), Messages.getWarningIcon()) == Messages.OK
+        }
+        if (!project.isDisposed) when (result.status) {
+            "succeeded" -> Messages.showInfoMessage(project, message("mavenWrapper.updated", version), title)
+            "skipped" -> Messages.showInfoMessage(project, message("mavenWrapper.notUpdated", result.detail), title)
+            "failed" -> Messages.showErrorDialog(project, message("mavenWrapper.notUpdated", result.detail), title)
+        }
+        result
+    }
+
+    fun showManualCandidates(version: VfoxSdkVersion) = startAction("copy manual candidate ${version.sdk}@${version.version}") {
+        val result = pickAndCopyManualCandidate(version, { chooseManualCandidate(project, version, it) }) {
+            CopyPasteManager.getInstance().setContents(StringSelection(it))
+        }
+        if (!project.isDisposed && result.status == "skipped") {
+            Messages.showInfoMessage(project, message("candidate.unavailable"), message("candidate.title"))
+        }
+        result
+    }
 
     /** Refresh one installed plugin's definition. Installed SDK versions stay where they are. */
     fun updatePlugin(sdk: String) = start("update-plugin $sdk", Outcome.skipped("plugin not installed")) { installation, _ ->
@@ -88,7 +116,24 @@ internal class VfoxToolWindowActions(
         name: String,
         noChoice: Outcome = Outcome.cancelled("no operation chosen"),
         choose: suspend (VfoxInstallation, VfoxManagement) -> VfoxOperation?,
-    ) {
+    ) = startAction(name) {
+        val (installation, cli) = withContext(Dispatchers.IO) {
+            val configured = VfoxSettings.getInstance().state.vfoxExecutable
+            val found = VfoxCliRunner.locateExecutable(configured) ?: error(message("manage.noExecutable"))
+            VfoxInstallation(runner = VfoxCliRunner(found)) to VfoxManagement(found)
+        }
+        val operation = choose(installation, cli) ?: return@startAction noChoice
+        val removedVersions = if (operation is VfoxOperation.RemovePlugin) {
+            withContext(Dispatchers.IO) { installation.storedVersions(operation.sdk) }
+        } else emptySet()
+        if (!confirm(operation, removedVersions)) {
+            return@startAction Outcome.cancelled("confirmation declined: ${VfoxActionExecutor.nameOf(operation)}")
+        }
+        perform(operation, installation, cli, removedVersions)
+        Outcome.succeeded(VfoxActionExecutor.nameOf(operation))
+    }
+
+    private fun startAction(name: String, action: suspend () -> Outcome) {
         if (running) {
             actions.run(name, summarize = { it }) { Outcome.skipped("another operation is running") }
             return
@@ -97,22 +142,7 @@ internal class VfoxToolWindowActions(
         stateChanged()
         scope.launch {
             try {
-                actions.runSuspending(name, summarize = { it }) {
-                    val (installation, cli) = withContext(Dispatchers.IO) {
-                        val configured = VfoxSettings.getInstance().state.vfoxExecutable
-                        val found = VfoxCliRunner.locateExecutable(configured) ?: error(message("manage.noExecutable"))
-                        VfoxInstallation(runner = VfoxCliRunner(found)) to VfoxManagement(found)
-                    }
-                    val operation = choose(installation, cli) ?: return@runSuspending noChoice
-                    val removedVersions = if (operation is VfoxOperation.RemovePlugin) {
-                        withContext(Dispatchers.IO) { installation.storedVersions(operation.sdk) }
-                    } else emptySet()
-                    if (!confirm(operation, removedVersions)) {
-                        return@runSuspending Outcome.cancelled("confirmation declined: ${VfoxActionExecutor.nameOf(operation)}")
-                    }
-                    perform(operation, installation, cli, removedVersions)
-                    Outcome.succeeded(VfoxActionExecutor.nameOf(operation))
-                }
+                actions.runSuspending(name, summarize = { it }, action = action)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -159,12 +189,14 @@ internal class VfoxToolWindowActions(
                         }
                     }
                 }
-                if (operation is VfoxOperation.Select && operation.activate && operation.scope == VfoxScope.PROJECT &&
-                    VfoxSettings.getInstance().applyProjectSdkDefaults && !project.isDisposed) {
-                    service.lastScan()?.find(operation.sdk, operation.version)?.let { version ->
-                        if (!project.isDisposed) SdkInjectorRegistry.registerAll(listOf(version), VfoxSettings.getInstance()::isRegistrationEnabled)
+                if (operation is VfoxOperation.Select && operation.activate && operation.scope == VfoxScope.PROJECT && !project.isDisposed) {
+                    val settings = VfoxSettings.getInstance()
+                    if (settings.applyProjectSdkDefaults) {
+                        service.lastScan()?.find(operation.sdk, operation.version)?.let { version ->
+                            if (!project.isDisposed) SdkInjectorRegistry.registerAll(listOf(version), settings::isRegistrationEnabled)
+                        }
                     }
-                    withContext(Dispatchers.IO) { VfoxStartupActivity.refreshIntegrations(project) }
+                    VfoxProjectSync.refresh(project, operation.sdk)
                 }
             }
         }

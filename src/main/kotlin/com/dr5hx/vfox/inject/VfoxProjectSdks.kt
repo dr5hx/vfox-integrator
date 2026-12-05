@@ -7,6 +7,14 @@ import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.projectRoots.ProjectJdkTable
 import com.intellij.openapi.projectRoots.Sdk
 
+/** A project selection, including declarations that did not resolve to an installed home. */
+internal data class VfoxProjectTool(val version: String, val home: String?)
+
+internal data class VfoxRegisteredProjectSdk(val tool: String, val sdk: Sdk, val home: String)
+
+internal fun Map<String, VfoxProjectTool>.resolvedHomes(): Map<String, String> =
+    mapNotNull { (sdk, tool) -> tool.home?.let { sdk to it } }.toMap()
+
 /**
  * Resolves what a *project* declares in vfox into the SDKs the IDE already has registered.
  *
@@ -21,17 +29,6 @@ import com.intellij.openapi.projectRoots.Sdk
 object VfoxProjectSdks {
 
     /**
-     * The vfox SDK kinds that can occupy the project's single **project SDK** slot, in priority
-     * order.
-     *
-     * A project has one project SDK, so when several are declared they cannot all win. Java takes
-     * precedence because the project SDK is the JDK for a JVM project — the build tools and the
-     * module compiler read it — and Python and Kotlin follow. A project that declares only one is
-     * unaffected by the order.
-     */
-    private val PROJECT_SDK_PRIORITY = listOf("java", "python", "kotlin")
-
-    /**
      * The home path for [sdk] as the project declares it, or null when it declares none.
      *
      * A version file selects the effective installed release. With no declarations the project's
@@ -40,16 +37,19 @@ object VfoxProjectSdks {
     fun declaredHome(basePath: String, sdk: String, installed: List<VfoxSdkVersion>): String? =
         declaredHomes(basePath, installed)[sdk]
 
-    internal fun declaredHomes(basePath: String, installed: List<VfoxSdkVersion>): Map<String, String> {
+    internal fun declaredHomes(basePath: String, installed: List<VfoxSdkVersion>): Map<String, String> =
+        declaredTools(basePath, installed).resolvedHomes()
+
+    internal fun declaredTools(basePath: String, installed: List<VfoxSdkVersion>): Map<String, VfoxProjectTool> {
         val resolver = VfoxProjectResolver()
         val links = resolver.projectCandidates(basePath, installed)
-        return resolver.projectSelections(basePath, installed, links).distinctBy { it.sdk }.mapNotNull { selection ->
+        return resolver.projectSelections(basePath, installed, links).distinctBy { it.sdk }.associate { selection ->
             val sdk = selection.sdk
             val version = selection.effectiveVersion
             val home = links.firstOrNull { it.sdk == sdk && it.version == version }?.home
                 ?: installed.firstOrNull { it.sdk == sdk && it.version == version }?.home
-            home?.let { sdk to it }
-        }.toMap()
+            sdk to VfoxProjectTool(version, home)
+        }
     }
 
     /** [declaredHome] against the versions the last scan found. */
@@ -64,7 +64,7 @@ object VfoxProjectSdks {
      * SDK kind simply skips it. A kind the project declares but which was never registered (the user
      * turned it off) is skipped too, rather than having an unregistered home written into the project.
      */
-    internal fun projectSdkFor(homes: Map<String, String>): Pair<Sdk, String>? =
+    internal fun projectSdkFor(homes: Map<String, String>): VfoxRegisteredProjectSdk? =
         selectProjectSdk(homes) { sdkName, home ->
             val registered = ReadAction.compute<List<Pair<Sdk, String>>, RuntimeException> {
                 val type = SdkTypeInjector.resolve(simpleTypeNames(sdkName)) ?: return@compute emptyList()
@@ -74,13 +74,14 @@ object VfoxProjectSdks {
             }
             val canonicalHome = VfoxPathUtil.canonical(home)
             registered.firstOrNull { VfoxPathUtil.canonical(it.second) == canonicalHome }
+                ?.let { (sdk, path) -> VfoxRegisteredProjectSdk(sdkName, sdk, path) }
         }
 
     internal fun <T : Any> selectProjectSdk(
         homes: Map<String, String>,
         findRegistered: (sdk: String, home: String) -> T?,
     ): T? {
-        return PROJECT_SDK_PRIORITY.firstNotNullOfOrNull { sdk ->
+        return VfoxProjectIntegration.PROJECT_SDK.tools.firstNotNullOfOrNull { sdk ->
             homes[sdk]?.let { findRegistered(sdk, it) }
         }
     }

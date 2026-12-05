@@ -1,12 +1,9 @@
 package com.dr5hx.vfox.inject
 
-import com.dr5hx.vfox.settings.VfoxSettings
-import com.intellij.openapi.application.ReadAction
-import com.intellij.openapi.diagnostic.thisLogger
-import kotlinx.coroutines.CancellationException
+import com.dr5hx.vfox.core.VfoxActionExecutor.Outcome
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.ProjectJdkTable
-import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.roots.ProjectRootManager
 
 /**
@@ -26,41 +23,34 @@ import com.intellij.openapi.roots.ProjectRootManager
  * The *Use the SDK versions declared by each project* setting can disable this write while still
  * allowing SDKs to be registered as candidates.
  */
-class VfoxProjectSdkInitializer : VfoxProjectInitializer {
+internal class VfoxProjectSdkInitializer : VfoxProjectInitializer {
+    override val integration = VfoxProjectIntegration.PROJECT_SDK
 
-    override suspend fun apply(project: Project, declaredHomes: Map<String, String>) {
-        if (project.isDisposed || !VfoxSettings.getInstance().applyProjectSdkDefaults) return
-
-        val (wanted, targetHome) = try {
-            VfoxProjectSdks.projectSdkFor(declaredHomes)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            thisLogger().debug("vfox: could not resolve the project's SDK", e)
-            return
-        } ?: return
-
+    override suspend fun apply(project: Project, homes: Map<String, String>): Outcome {
+        val (tool, wanted, targetHome) = VfoxProjectSdks.projectSdkFor(homes)
+            ?: return Outcome.skipped("no matching registered project SDK")
         // Resolve links off the EDT so a project-local link counts as the same SDK home.
-        val (current, currentHome) = ReadAction.compute<Pair<Sdk?, String?>?, RuntimeException> {
-            if (project.isDisposed) return@compute null
+        val (current, currentHome) = readAction {
+            if (project.isDisposed) return@readAction null
             val sdk = ProjectRootManager.getInstance(project).projectSdk
             sdk to sdk?.homePath
-        } ?: return
-        if (current?.sdkType == wanted.sdkType && VfoxPathUtil.sameRealPath(currentHome, targetHome)) return
+        } ?: return Outcome.skipped("project closed")
+        if (current?.sdkType == wanted.sdkType && VfoxPathUtil.sameRealPath(currentHome, targetHome)) {
+            return Outcome.skipped("project SDK already matches ($tool)")
+        }
 
-        try {
-            project.writeSdkDefault {
-                val rootManager = ProjectRootManager.getInstance(project)
-                if (rootManager.projectSdk !== current || current?.homePath != currentHome ||
-                    wanted.homePath != targetHome) return@writeSdkDefault
-                if (wanted !in ProjectJdkTable.getInstance().allJdks) return@writeSdkDefault
-                rootManager.setProjectSdk(wanted)
-                thisLogger().info("vfox: set the project SDK to ${wanted.name}")
+        return commitProjectSetting(project, writeAction = true) {
+            val rootManager = ProjectRootManager.getInstance(project)
+            when {
+                rootManager.projectSdk !== current || current?.homePath != currentHome ->
+                    Outcome.skipped("project SDK changed while applying")
+                wanted.homePath != targetHome || wanted !in ProjectJdkTable.getInstance().allJdks ->
+                    Outcome.skipped("registered project SDK changed while applying")
+                else -> {
+                    rootManager.setProjectSdk(wanted)
+                    Outcome.succeeded("project SDK updated ($tool)")
+                }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            thisLogger().debug("vfox: could not set the project SDK", e)
         }
     }
 }

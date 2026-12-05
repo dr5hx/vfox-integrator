@@ -3,22 +3,82 @@ package com.dr5hx.vfox.inject
 import com.dr5hx.vfox.VfoxStartupActivity
 import com.dr5hx.vfox.core.VfoxActionExecutor
 import com.dr5hx.vfox.core.VfoxLog
+import com.dr5hx.vfox.core.VfoxService
+import com.dr5hx.vfox.core.VfoxServiceImpl
 import com.dr5hx.vfox.model.VfoxScan
 import com.dr5hx.vfox.model.VfoxSdk
 import com.dr5hx.vfox.model.VfoxSdkVersion
 import com.dr5hx.vfox.settings.VfoxSettings
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.WriteAction
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.projectRoots.ProjectJdkTable
+import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.testFramework.ExtensionTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class VfoxStartupRegistrationTest : BasePlatformTestCase() {
     override fun runInDispatchThread() = false
+
+    fun testRegisteredJdkUsesTheSameProjectWriteAndAuditAsBuildTools() = runBlocking {
+        val root = File(checkNotNull(project.basePath))
+        val createdRoot = root.mkdirs()
+        val declaration = File(root, ".tool-versions")
+        check(!declaration.exists())
+        val settings = VfoxSettings.getInstance()
+        val state = settings.state
+        val oldOptions = Triple(state.applyProjectSdkDefaults, state.writeLogFile, settings.isRegistrationEnabled("java"))
+        val service = VfoxService.getInstance() as VfoxServiceImpl
+        val previousScan = service.lastScan()
+        val previousSdk = readAction { ProjectRootManager.getInstance(project).projectSdk }
+        val version = VfoxSdkVersion("java", "project-sync-test", home = System.getProperty("java.home"))
+        val scan = VfoxScan(sdks = listOf(VfoxSdk("java", listOf(version))))
+        try {
+            state.writeLogFile = true
+            state.applyProjectSdkDefaults = false
+            settings.setRegistrationEnabled("java", true)
+            declaration.writeText("java ${version.version}\n")
+            service.record(scan)
+            VfoxStartupActivity.registerScan(project, scan)
+            val audit = VfoxActionExecutor.plugin
+            val parent = audit.runSuspending("test SDK project activation") {
+                val id = checkNotNull(audit.currentId)
+                VfoxProjectSync.refresh(project, "java")
+                assertSame(previousSdk, readAction { ProjectRootManager.getInstance(project).projectSdk })
+                state.applyProjectSdkDefaults = true
+                VfoxProjectSync.refresh(project, "java")
+                assertEquals(version.displayName, readAction { ProjectRootManager.getInstance(project).projectSdk?.name })
+                VfoxProjectSync.refresh(project, "java")
+                id
+            }
+            val results = checkNotNull(VfoxLog.logFile()).useLines { lines ->
+                lines.filter { "parent=$parent] op: apply project java@project-sync-test" in it && " in " in it }.toList()
+            }
+            assertEquals(results.toString(), 3, results.size)
+            assertTrue(results[0], "skipped" in results[0] && "integration disabled" in results[0])
+            assertTrue(results[1], "succeeded" in results[1] && "project SDK updated (java)" in results[1])
+            assertTrue(results[2], "skipped" in results[2] && "already matches" in results[2])
+        } finally {
+            withContext(Dispatchers.EDT) {
+                WriteAction.run<RuntimeException> {
+                    ProjectRootManager.getInstance(project).setProjectSdk(previousSdk)
+                    val table = ProjectJdkTable.getInstance()
+                    table.allJdks.filter { it.name == version.displayName }.forEach(table::removeJdk)
+                }
+            }
+            declaration.delete()
+            if (createdRoot) root.delete()
+            service.record(previousScan ?: VfoxScan())
+            state.applyProjectSdkDefaults = oldOptions.first
+            state.writeLogFile = oldOptions.second
+            settings.setRegistrationEnabled("java", oldOptions.third)
+        }
+    }
 
     fun testStartupRegistersRealJdkOnceAndLogsItsResult() = runBlocking {
         val startup = VfoxStartupActivity()

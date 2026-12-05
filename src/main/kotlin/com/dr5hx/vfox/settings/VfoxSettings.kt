@@ -45,8 +45,15 @@ class VfoxSettings : SimplePersistentStateComponent<VfoxSettings.State>(State())
         /** Point Gradle's JVM at a vfox JDK. */
         var injectGradleJvm by property(false)
 
+        /** Use the project's vfox Gradle distribution for the linked build. */
+        var injectGradleDistribution by property(false)
+
         /** Point Maven's home at a vfox Maven. */
         var injectMavenHome by property(false)
+
+        /** Use the declared executable in the corresponding project settings. */
+        var injectDenoPath by property(false)
+        var injectTerraformPath by property(false)
 
         /** Add vfox variables to Run/Debug configuration environments. */
         var injectRunConfigEnv by property(false)
@@ -88,8 +95,14 @@ class VfoxSettings : SimplePersistentStateComponent<VfoxSettings.State>(State())
     /** Whether Gradle is offered a vfox JDK. */
     val injectGradleJvm: Boolean get() = state.injectGradleJvm
 
+    /** Whether a linked build can use the project's declared vfox Gradle distribution. */
+    val injectGradleDistribution: Boolean get() = state.injectGradleDistribution
+
     /** Whether Maven's home is pointed at a vfox Maven. */
     val injectMavenHome: Boolean get() = state.injectMavenHome
+
+    val injectDenoPath: Boolean get() = state.injectDenoPath
+    val injectTerraformPath: Boolean get() = state.injectTerraformPath
 
     /** Whether vfox variables are added to Run/Debug configuration environments. */
     val injectRunConfigEnv: Boolean get() = state.injectRunConfigEnv

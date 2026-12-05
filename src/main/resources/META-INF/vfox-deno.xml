@@ -1,0 +1,6 @@
+<!-- Loaded only with JetBrains' optional Deno plugin. -->
+<idea-plugin>
+    <extensions defaultExtensionNs="com.dr5hx.vfox">
+        <projectInitializer implementation="com.dr5hx.vfox.buildtools.VfoxDenoPathInjector"/>
+    </extensions>
+</idea-plugin>

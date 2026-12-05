@@ -4,10 +4,12 @@ import com.dr5hx.vfox.VfoxBundle
 import com.dr5hx.vfox.core.VfoxOperation
 import com.dr5hx.vfox.core.VfoxProjectResolver
 import com.dr5hx.vfox.core.VfoxProjectResolver.Requirement
+import com.dr5hx.vfox.inject.VfoxManualCandidates
 import com.dr5hx.vfox.inject.VfoxSdkCatalog
 import com.dr5hx.vfox.model.VfoxScope
 import com.dr5hx.vfox.model.VfoxSdkVersion
 import com.intellij.icons.AllIcons
+import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.roots.ui.componentsList.components.ScrollablePanel
 import com.intellij.openapi.util.IconLoader
 import com.intellij.openapi.util.text.StringUtil
@@ -19,6 +21,7 @@ import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
+import com.intellij.ui.components.panels.HorizontalLayout
 import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.ui.JBFont
@@ -55,7 +58,10 @@ private enum class ActiveScopes(val icon: Icon, val labelKey: String) {
 }
 
 /** Installed SDK families and versions with their scope selections and IDE integration. */
-internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> Unit)? = null) {
+internal class VfoxSdkBrowser(
+    private val onShowManualCandidates: ((VfoxSdkVersion) -> Unit)? = null,
+    private val onSelect: ((VfoxOperation.Select) -> Unit)? = null,
+) {
     private class Family(val sdk: String, val preview: VfoxSdkVersion?) {
         override fun toString(): String = VfoxSdkCatalog.titleFor(sdk)
     }
@@ -68,10 +74,13 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
     private var hasProject = false
     private var actionsEnabled = true
     private val scopeLinks = mutableMapOf<VfoxOperation.Select, ActionLink>()
+    private var manualCandidatesLink: ActionLink? = null
     private val inspector = ScrollablePanel(VerticalLayout(JBUI.scale(8))).apply {
         border = JBUI.Borders.empty(12, 16)
     }
     val tree: Tree = object : Tree(model) {
+        override fun getScrollableTracksViewportWidth(): Boolean = true
+
         override fun getToolTipText(event: MouseEvent): String? {
             val path = rowAt(event.x, event.y) ?: return null
             val item = (path.lastPathComponent as DefaultMutableTreeNode).userObject
@@ -81,6 +90,17 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
                 else -> null
             } ?: return null
             val home = (item as? VfoxSdkVersion)?.home
+            if (isCompactList(width)) {
+                val lines = listOfNotNull(
+                    listOf(VfoxSdkCatalog.titleFor(version.sdk), version.version, version.vendor, version.note)
+                        .filter { it.isNotBlank() }.joinToString(" · "),
+                    activeScopes(version)?.label,
+                    VfoxBundle.message("toolwindow.detail.requested").takeIf { matchesProjectDeclaration(version) },
+                    VfoxBundle.message("browser.globalDeclaration").takeIf { matchesGlobalDeclaration(version) },
+                    home,
+                )
+                return lines.joinToString("<br>", "<html>", "</html>", transform = StringUtil::escapeXmlEntities)
+            }
             val scope = activeScopes(version)?.label ?: return home
             return if (home == null) scope else "<html>${StringUtil.escapeXmlEntities(scope)}<br>${StringUtil.escapeXmlEntities(home)}</html>"
         }
@@ -99,8 +119,23 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
         border = JBUI.Borders.empty()
         horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
     }
-    val component = OnePixelSplitter(true, "vfox.sdkBrowser.split", 0.62f).apply {
-        firstComponent = JBScrollPane(tree).apply { border = JBUI.Borders.empty() }
+    val component: OnePixelSplitter = object : OnePixelSplitter(true, STACKED_SPLIT_KEY, 0.52f) {
+        override fun doLayout() {
+            val wide = width >= JBUI.scale(680)
+            if (orientation == wide) {
+                val key = if (wide) SIDE_BY_SIDE_SPLIT_KEY else STACKED_SPLIT_KEY
+                val saved = PropertiesComponent.getInstance().getFloat(key, if (wide) 0.43f else 0.52f)
+                splitterProportionKey = key
+                orientation = !wide
+                proportion = saved
+            }
+            super.doLayout()
+        }
+    }.apply {
+        firstComponent = JBScrollPane(tree).apply {
+            border = JBUI.Borders.empty()
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+        }
         secondComponent = detailPane
         minimumSize = JBUI.emptySize()
     }
@@ -137,6 +172,7 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
 
     fun setActionsEnabled(enabled: Boolean) {
         actionsEnabled = enabled
+        manualCandidatesLink?.isEnabled = enabled
         selectedVersion?.let { version ->
             for (action in scopeActions(version)) scopeLinks[action.operation]?.let { configureLink(it, action) }
         }
@@ -226,6 +262,14 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
 
     private fun isRequested(version: VfoxSdkVersion): Boolean = requirements[version.sdk]?.effectiveVersion == version.version
 
+    private fun matchesGlobalDeclaration(version: VfoxSdkVersion): Boolean =
+        isGloballySelected(version) && globalSelections[version.sdk]?.version != version.version
+
+    private fun matchesProjectDeclaration(version: VfoxSdkVersion): Boolean =
+        isRequested(version) && localProject[version.sdk] != version.version
+
+    private fun isCompactList(width: Int): Boolean = width in 1 until JBUI.scale(380)
+
     private fun activeScopes(version: VfoxSdkVersion): ActiveScopes? {
         val global = globalSelections[version.sdk]?.version == version.version
         val project = localProject[version.sdk] == version.version
@@ -271,19 +315,31 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
             }
             val active = version?.let(::activeScopes)
             icon = active?.icon
-            setAccessibleStatusText(active?.label)
-            if (version == null) return
-            if (isGloballySelected(version) && globalSelections[version.sdk]?.version != version.version) {
-                append("   " + VfoxBundle.message("browser.globalDeclaration"), secondary)
-            }
-            if (isRequested(version) && localProject[version.sdk] != version.version) {
-                append("   " + VfoxBundle.message("toolwindow.detail.requested"), secondary)
+            val compact = isCompactList(tree.width)
+            val globalMatch = version != null && matchesGlobalDeclaration(version)
+            val projectMatch = version != null && matchesProjectDeclaration(version)
+            setAccessibleStatusText(listOfNotNull(
+                active?.label,
+                VfoxBundle.message("browser.globalDeclaration").takeIf { compact && globalMatch },
+                VfoxBundle.message("toolwindow.detail.requested").takeIf { compact && projectMatch },
+            ).joinToString(" · ").ifEmpty { null })
+            if (compact && (globalMatch || projectMatch)) {
+                val key = when {
+                    globalMatch && projectMatch -> "browser.badge.both"
+                    globalMatch -> "browser.global"
+                    else -> "browser.badge.project"
+                }
+                append("   " + VfoxBundle.message(key), secondary)
+            } else {
+                if (globalMatch) append("   " + VfoxBundle.message("browser.globalDeclaration"), secondary)
+                if (projectMatch) append("   " + VfoxBundle.message("toolwindow.detail.requested"), secondary)
             }
         }
     }
 
     private fun showDetails() {
         scopeLinks.clear()
+        manualCandidatesLink = null
         inspector.removeAll()
         val node = tree.lastSelectedPathComponent as? DefaultMutableTreeNode
         detailPane.isVisible = node != null
@@ -368,25 +424,89 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
     }
 
     private fun showVersion(version: VfoxSdkVersion) {
-        val title = listOf(VfoxSdkCatalog.titleFor(version.sdk), version.version, version.vendor, version.note)
-            .filter { it.isNotEmpty() }
-            .joinToString("   ")
-        addTitle(title)
-        onSelect?.let { select ->
-            val links = JPanel(VerticalLayout(JBUI.scale(2))).apply { isOpaque = false }
-            for (action in scopeActions(version)) {
-                val link = ActionLink(action.label) { select(action.operation) }
-                configureLink(link, action)
-                scopeLinks[action.operation] = link
-                links.add(link)
-            }
-            inspector.add(links)
-        }
+        val title = "${VfoxSdkCatalog.titleFor(version.sdk)} · ${version.version}"
         val support = VfoxSdkCatalog.shortLabel(VfoxSdkCatalog.supportFor(version.sdk))
-        inspector.add(selectableText(support, support).apply { wrapStyleWord = true; isFocusable = false })
+        val details = listOf(version.vendor, version.note, support).filter { it.isNotBlank() }.joinToString(" · ")
+        inspector.add(JPanel(VerticalLayout(JBUI.scale(2))).apply {
+            isOpaque = false
+            add(selectableText(title, title).apply { font = JBFont.h3(); isFocusable = false })
+            add(selectableText(details, details).apply {
+                foreground = JBUI.CurrentTheme.ContextHelp.FOREGROUND
+                wrapStyleWord = true
+                isFocusable = false
+            })
+        })
+        onSelect?.let { select -> inspector.add(versionScopes(version, select)) }
         val homeLabel = if (version.scope == VfoxScope.PROJECT) "toolwindow.path.project" else "toolwindow.path.install"
         version.home?.let { addPath(VfoxBundle.message(homeLabel), it) }
         version.storageHome?.takeIf { it != version.home }?.let { addPath(VfoxBundle.message("toolwindow.path.install"), it) }
+        if (VfoxManualCandidates.isOffered(version.sdk)) onShowManualCandidates?.let { show ->
+            val link = ActionLink(VfoxBundle.message("candidate.view")) {
+                if (actionsEnabled && selectedVersion == version) show(version)
+            }.apply { isEnabled = actionsEnabled }
+            manualCandidatesLink = link
+            inspector.add(link)
+        }
+    }
+
+    private fun versionScopes(version: VfoxSdkVersion, select: (VfoxOperation.Select) -> Unit): JPanel {
+        val choices = scopeActions(version).groupBy { it.operation.scope }
+        return JPanel(GridBagLayout()).apply {
+            isOpaque = false
+            for ((index, scope) in listOf(VfoxScope.PROJECT, VfoxScope.GLOBAL).withIndex()) {
+                val name = VfoxBundle.message(if (scope == VfoxScope.PROJECT) "browser.project" else "browser.global")
+                val status = scopeSummary(version, scope)
+                val actions = choices[scope].orEmpty()
+                val heading = JBLabel(name, scope.icon, JBLabel.LEADING).apply { iconTextGap = JBUI.scale(4) }
+                val content = JPanel(VerticalLayout(JBUI.scale(3))).apply {
+                    isOpaque = false
+                    add(selectableText(status, "$name — $status").apply { isFocusable = false; wrapStyleWord = true })
+                    add(JPanel(HorizontalLayout(JBUI.scale(8))).apply {
+                        isOpaque = false
+                        for (action in actions) {
+                            val key = when {
+                                !action.operation.activate -> "browser.scope.clear"
+                                actions.size > 1 -> "browser.scope.pin"
+                                else -> "browser.scope.use"
+                            }
+                            val link = ActionLink(VfoxBundle.message(key)) {
+                                if (selectedVersion == version && scopeActions(version).any { it.operation == action.operation && it.enabled }) {
+                                    select(action.operation)
+                                }
+                            }.apply { accessibleContext.accessibleName = action.label }
+                            configureLink(link, action)
+                            scopeLinks[action.operation] = link
+                            add(link)
+                        }
+                    })
+                }
+                val position = GridBagConstraints().apply {
+                    gridx = 0
+                    gridy = index
+                    anchor = GridBagConstraints.FIRST_LINE_START
+                    insets = JBUI.insets(if (index == 0) 0 else 8, 0, 0, 10)
+                }
+                add(heading, position)
+                position.gridx = 1
+                position.weightx = 1.0
+                position.fill = GridBagConstraints.HORIZONTAL
+                position.insets.right = 0
+                add(content, position)
+            }
+        }
+    }
+
+    private fun scopeSummary(version: VfoxSdkVersion, scope: VfoxScope): String {
+        val global = globalSelections[version.sdk]
+        if (scope == VfoxScope.PROJECT && !hasProject) return VfoxBundle.message("browser.unavailable")
+        val declared = if (scope == VfoxScope.PROJECT) localProject[version.sdk] else global?.version
+        if (declared == version.version) return VfoxBundle.message("browser.scope.active")
+        if (declared != null) return VfoxBundle.message("browser.declared", declared)
+        if (scope == VfoxScope.PROJECT) {
+            requirements[version.sdk]?.let { return VfoxBundle.message("browser.inherited", it.version) }
+            global?.let { return VfoxBundle.message("browser.scope.usesGlobal", it.version) }
+        }
+        return VfoxBundle.message("browser.unselected")
     }
 
     private fun configureLink(link: ActionLink, action: VfoxScopeAction) {
@@ -406,6 +526,11 @@ internal class VfoxSdkBrowser(private val onSelect: ((VfoxOperation.Select) -> U
             add(JBLabel(label).apply { labelFor = path; foreground = JBUI.CurrentTheme.ContextHelp.FOREGROUND }, BorderLayout.NORTH)
             add(path, BorderLayout.CENTER)
         })
+    }
+
+    private companion object {
+        const val STACKED_SPLIT_KEY = "vfox.sdkBrowser.split"
+        const val SIDE_BY_SIDE_SPLIT_KEY = "vfox.sdkBrowser.split.wide"
     }
 }
 

@@ -15,10 +15,16 @@ enum class VfoxSupport {
     /** Registered through a bespoke IDE model that is not an `SdkType` (Go's `GoSdkList`, Node's interpreter list). */
     DEDICATED,
 
-    /** Not an SDK at all: wired into a build tool (Gradle's JVM, Maven's home). */
+    /** Not an SDK at all: wired into a build tool (Gradle distribution, Maven home). */
     BUILD_TOOL,
 
-    /** No IDE SDK model exists: offered through `PATH`/variables and listed in the tool window only. */
+    /** A project setting without a registered SDK candidate, such as the Deno executable. */
+    PROJECT_SETTING,
+
+    /** Local paths can be offered for manual selection, without registering or writing IDE settings. */
+    MANUAL_CANDIDATE,
+
+    /** No settings adapter: offered through `PATH`/variables and listed in the tool window only. */
     ENV_ONLY,
 }
 
@@ -97,45 +103,45 @@ object VfoxSdkCatalog {
         VfoxCatalogEntry("golang", "Go", VfoxSupport.DEDICATED, ide = "GoLand / IntelliJ IDEA"),
         VfoxCatalogEntry("nodejs", "Node.js", VfoxSupport.DEDICATED, ide = "WebStorm / IntelliJ IDEA"),
 
-        // --- Toolchains that are build tools rather than SDKs --------------------------------------
+        // --- Project settings that do not register SDKs ---------------------------------------------
         VfoxCatalogEntry("gradle", "Gradle", VfoxSupport.BUILD_TOOL, ide = "Gradle plugin"),
         VfoxCatalogEntry("maven", "Maven", VfoxSupport.BUILD_TOOL, ide = "Maven plugin"),
+        VfoxCatalogEntry("terraform", "Terraform", VfoxSupport.BUILD_TOOL, ide = "Terraform and HCL"),
+        VfoxCatalogEntry("deno", "Deno", VfoxSupport.PROJECT_SETTING, ide = "Deno plugin"),
 
         // --- Everything else: no IDE SDK model, offered through the environment ---------------------
         VfoxCatalogEntry("bun", "Bun", VfoxSupport.ENV_ONLY, ide = "JavaScript plugin"),
         VfoxCatalogEntry("chaosblade", "ChaosBlade", VfoxSupport.ENV_ONLY),
-        VfoxCatalogEntry("clang", "Clang", VfoxSupport.ENV_ONLY, ide = "CLion (toolchain)"),
-        VfoxCatalogEntry("cmake", "CMake", VfoxSupport.ENV_ONLY, ide = "CLion (CMake settings)"),
+        VfoxCatalogEntry("clang", "Clang", VfoxSupport.MANUAL_CANDIDATE, ide = "CLion (toolchain)"),
+        VfoxCatalogEntry("cmake", "CMake", VfoxSupport.MANUAL_CANDIDATE, ide = "CLion (CMake settings)"),
         VfoxCatalogEntry("crystal", "Crystal", VfoxSupport.ENV_ONLY),
-        VfoxCatalogEntry("dart", "Dart", VfoxSupport.ENV_ONLY, ide = "Dart plugin"),
-        VfoxCatalogEntry("deno", "Deno", VfoxSupport.ENV_ONLY, ide = "JavaScript plugin"),
-        VfoxCatalogEntry("dotnet", ".NET", VfoxSupport.ENV_ONLY, ide = "Rider"),
-        VfoxCatalogEntry("elixir", "Elixir", VfoxSupport.ENV_ONLY, ide = "Elixir plugin"),
-        VfoxCatalogEntry("erlang", "Erlang", VfoxSupport.ENV_ONLY, ide = "Erlang plugin"),
+        VfoxCatalogEntry("dart", "Dart", VfoxSupport.MANUAL_CANDIDATE, ide = "Dart plugin"),
+        VfoxCatalogEntry("dotnet", ".NET", VfoxSupport.MANUAL_CANDIDATE, ide = "Rider"),
+        VfoxCatalogEntry("elixir", "Elixir", VfoxSupport.MANUAL_CANDIDATE, ide = "Elixir plugin"),
+        VfoxCatalogEntry("erlang", "Erlang", VfoxSupport.MANUAL_CANDIDATE, ide = "Erlang plugin"),
         VfoxCatalogEntry("etcd", "etcd", VfoxSupport.ENV_ONLY),
-        VfoxCatalogEntry("flutter", "Flutter", VfoxSupport.ENV_ONLY, ide = "Flutter plugin"),
-        VfoxCatalogEntry("gcc-arm-none-eabi", "GCC ARM", VfoxSupport.ENV_ONLY, ide = "CLion (toolchain)"),
-        VfoxCatalogEntry("grails", "Grails", VfoxSupport.ENV_ONLY, ide = "rides the Java SDK"),
-        VfoxCatalogEntry("groovy", "Groovy", VfoxSupport.ENV_ONLY, ide = "rides the Java SDK"),
+        VfoxCatalogEntry("flutter", "Flutter", VfoxSupport.MANUAL_CANDIDATE, ide = "Flutter plugin"),
+        VfoxCatalogEntry("gcc-arm-none-eabi", "GCC ARM", VfoxSupport.MANUAL_CANDIDATE, ide = "CLion (toolchain)"),
+        VfoxCatalogEntry("grails", "Grails", VfoxSupport.MANUAL_CANDIDATE, ide = "rides the Java SDK"),
+        VfoxCatalogEntry("groovy", "Groovy", VfoxSupport.MANUAL_CANDIDATE, ide = "rides the Java SDK"),
         VfoxCatalogEntry("jdtls", "JDT LS", VfoxSupport.ENV_ONLY),
         VfoxCatalogEntry("julia", "Julia", VfoxSupport.ENV_ONLY),
         VfoxCatalogEntry("kubectl", "kubectl", VfoxSupport.ENV_ONLY),
         VfoxCatalogEntry("lua", "Lua", VfoxSupport.ENV_ONLY),
-        VfoxCatalogEntry("make", "Make", VfoxSupport.ENV_ONLY, ide = "CLion (toolchain)"),
-        VfoxCatalogEntry("mingw64", "MinGW-w64", VfoxSupport.ENV_ONLY, ide = "CLion (toolchain)"),
+        VfoxCatalogEntry("make", "Make", VfoxSupport.MANUAL_CANDIDATE, ide = "CLion (toolchain)"),
+        VfoxCatalogEntry("mingw64", "MinGW-w64", VfoxSupport.MANUAL_CANDIDATE, ide = "CLion (toolchain)"),
         VfoxCatalogEntry("mongo", "MongoDB", VfoxSupport.ENV_ONLY, ide = "Database tools"),
         VfoxCatalogEntry("mongod", "mongod", VfoxSupport.ENV_ONLY, ide = "Database tools"),
         VfoxCatalogEntry("moonbit", "MoonBit", VfoxSupport.ENV_ONLY),
         VfoxCatalogEntry("nim", "Nim", VfoxSupport.ENV_ONLY),
-        VfoxCatalogEntry("ninja", "Ninja", VfoxSupport.ENV_ONLY, ide = "CLion (toolchain)"),
-        VfoxCatalogEntry("php", "PHP", VfoxSupport.ENV_ONLY, ide = "PhpStorm"),
+        VfoxCatalogEntry("ninja", "Ninja", VfoxSupport.MANUAL_CANDIDATE, ide = "CLion (toolchain)"),
+        VfoxCatalogEntry("php", "PHP", VfoxSupport.MANUAL_CANDIDATE, ide = "PhpStorm"),
         VfoxCatalogEntry("protobuf", "Protobuf", VfoxSupport.ENV_ONLY, ide = "Protocol Buffers plugin"),
-        VfoxCatalogEntry("ruby", "Ruby", VfoxSupport.ENV_ONLY, ide = "RubyMine"),
-        VfoxCatalogEntry("rust", "Rust", VfoxSupport.ENV_ONLY, ide = "RustRover"),
-        VfoxCatalogEntry("scala", "Scala", VfoxSupport.ENV_ONLY, ide = "rides the Java SDK"),
-        VfoxCatalogEntry("terraform", "Terraform", VfoxSupport.ENV_ONLY, ide = "Terraform plugin"),
-        VfoxCatalogEntry("tinygo", "TinyGo", VfoxSupport.ENV_ONLY, ide = "rides the Go SDK"),
-        VfoxCatalogEntry("tomcat", "Tomcat", VfoxSupport.ENV_ONLY, ide = "Java EE application server"),
+        VfoxCatalogEntry("ruby", "Ruby", VfoxSupport.MANUAL_CANDIDATE, ide = "RubyMine"),
+        VfoxCatalogEntry("rust", "Rust", VfoxSupport.MANUAL_CANDIDATE, ide = "RustRover"),
+        VfoxCatalogEntry("scala", "Scala", VfoxSupport.MANUAL_CANDIDATE, ide = "rides the Java SDK"),
+        VfoxCatalogEntry("tinygo", "TinyGo", VfoxSupport.MANUAL_CANDIDATE, ide = "rides the Go SDK"),
+        VfoxCatalogEntry("tomcat", "Tomcat", VfoxSupport.MANUAL_CANDIDATE, ide = "Java EE application server"),
         VfoxCatalogEntry("typst", "Typst", VfoxSupport.ENV_ONLY),
         VfoxCatalogEntry("vagrant", "Vagrant", VfoxSupport.ENV_ONLY),
         VfoxCatalogEntry("vlang", "V", VfoxSupport.ENV_ONLY),
@@ -186,6 +192,8 @@ object VfoxSdkCatalog {
             VfoxSupport.SDK_CANDIDATE -> "support.sdk"
             VfoxSupport.DEDICATED -> "support.sdk"
             VfoxSupport.BUILD_TOOL -> "support.buildTool"
+            VfoxSupport.PROJECT_SETTING -> "support.projectSetting"
+            VfoxSupport.MANUAL_CANDIDATE -> "support.manualCandidate"
             VfoxSupport.ENV_ONLY -> "support.envOnly"
         }
     )

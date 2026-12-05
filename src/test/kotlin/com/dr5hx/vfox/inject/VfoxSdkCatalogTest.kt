@@ -71,6 +71,8 @@ class VfoxSdkCatalogTest {
         assertEquals(VfoxSupport.DEDICATED, VfoxSdkCatalog.supportFor("golang"))
         assertEquals(VfoxSupport.DEDICATED, VfoxSdkCatalog.supportFor("nodejs"))
         assertEquals(VfoxSupport.BUILD_TOOL, VfoxSdkCatalog.supportFor("maven"))
+        assertEquals(VfoxSupport.PROJECT_SETTING, VfoxSdkCatalog.supportFor("deno"))
+        assertEquals(VfoxSupport.BUILD_TOOL, VfoxSdkCatalog.supportFor("terraform"))
     }
 
     @Test

@@ -61,12 +61,6 @@ object VfoxLog {
         append(listOf(registrationLine(counts)))
     }
 
-    /** Records a free-form line, e.g. a build-tool integration that applied or was declined. */
-    fun note(message: String) {
-        if (!enabled) return
-        append(listOf(logText(message)))
-    }
-
     internal data class CommandOutput(val exitCode: Int, val stdout: String, val stderr: String)
 
     internal class CommandAborted(val failure: Exception, val stdout: String, val stderr: String) : Exception(failure)

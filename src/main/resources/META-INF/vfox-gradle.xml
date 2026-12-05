@@ -7,4 +7,7 @@
     <extensions defaultExtensionNs="org.jetbrains.plugins.gradle">
         <gradleJvmResolver implementation="com.dr5hx.vfox.buildtools.VfoxGradleJvmResolver"/>
     </extensions>
+    <extensions defaultExtensionNs="com.dr5hx.vfox">
+        <projectInitializer implementation="com.dr5hx.vfox.buildtools.VfoxGradleDistributionInjector"/>
+    </extensions>
 </idea-plugin>

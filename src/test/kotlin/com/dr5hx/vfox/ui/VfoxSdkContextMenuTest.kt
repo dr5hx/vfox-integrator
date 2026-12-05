@@ -21,11 +21,14 @@ class VfoxSdkContextMenuTest : BasePlatformTestCase() {
     private val operations = mutableListOf<VfoxOperation>()
     private val installs = mutableListOf<String>()
     private val pluginUpdates = mutableListOf<String>()
+    private val wrapperUpdates = mutableListOf<String>()
+    private var hasWrapper = false
     private val browser by lazy { VfoxSdkBrowser() }
     private var busy = false
     private val menu by lazy {
         VfoxSdkContextMenu(browser, { busy }, { operations.add(it) }, { installs.add(it) },
-            { sdk, version -> operations.add(VfoxOperation.Uninstall(sdk, version)) }, { pluginUpdates.add(it) })
+            { sdk, version -> operations.add(VfoxOperation.Uninstall(sdk, version)) }, { pluginUpdates.add(it) },
+            { hasWrapper }, { wrapperUpdates.add(it) })
     }
 
     fun testVersionMenuOnlyActsOnTheRequestedVersionAndScope() {
@@ -47,6 +50,52 @@ class VfoxSdkContextMenuTest : BasePlatformTestCase() {
         val clear = global.getValue(message("manage.clearGlobal"))
         clear.actionPerformed(event(clear))
         assertEquals(VfoxOperation.Select("maven", older.version, VfoxScope.GLOBAL, false), operations.last())
+    }
+
+    fun testManualCandidatesAreOfferedWithoutChangingTheProjectSelection() {
+        val dart = VfoxSdkVersion("dart", "3.9.0", "/store/dart")
+        val opened = mutableListOf<VfoxSdkVersion>()
+        val candidateMenu = VfoxSdkContextMenu(browser, { busy }, { operations.add(it) }, { installs.add(it) },
+            { _, _ -> error("not an uninstall") }, { error("not a plugin update") },
+            showManualCandidates = { opened.add(it) })
+        browser.update(listOf(dart, newer), emptyList(), projectAvailable = true)
+        val action = checkNotNull(candidateMenu.actionsForSelection()).childActionsOrStubs
+            .single { it.templatePresentation.text == message("candidate.view") }
+        assertTrue(enabled(action))
+        action.actionPerformed(event(action))
+        assertEquals(listOf(dart), opened)
+        assertTrue(operations.isEmpty())
+        busy = true
+        assertFalse(enabled(action))
+        busy = false
+        selectVersion(newer)
+        assertFalse(enabled(action))
+        action.actionPerformed(event(action))
+        assertEquals(listOf(dart), opened)
+        assertFalse(checkNotNull(candidateMenu.actionsForSelection()).childActionsOrStubs.any {
+            it.templatePresentation.text == message("candidate.view")
+        })
+    }
+
+    fun testMavenWrapperIsAnIndependentProjectActionAndCannotUseAStaleSelection() {
+        hasWrapper = true
+        browser.update(listOf(newer, older), emptyList(), projectAvailable = true)
+        selectVersion(newer)
+        val label = message("context.mavenWrapper", newer.version)
+        val action = menuItems().getValue(label)
+        action.actionPerformed(event(action))
+        assertEquals(listOf(newer.version), wrapperUpdates)
+        assertTrue(operations.isEmpty())
+        hasWrapper = false
+        assertFalse(enabled(action))
+        assertFalse(menuItems().containsKey(label))
+        hasWrapper = true
+        selectVersion(older)
+        assertFalse(enabled(action))
+        action.actionPerformed(event(action))
+        assertEquals(listOf(newer.version), wrapperUpdates)
+        browser.update(listOf(VfoxSdkVersion("gradle", "8.14.1", "/store/gradle")), emptyList(), projectAvailable = true)
+        assertFalse(menuItems().containsKey(message("context.mavenWrapper", "8.14.1")))
     }
 
     fun testMenuOpenedBeforeSelectionOrScopeChangesCannotActOnStaleState() {
@@ -105,8 +154,9 @@ class VfoxSdkContextMenuTest : BasePlatformTestCase() {
         .filterNot { it is Separator }.associateBy { it.templatePresentation.text }
 
     private fun selectVersion(version: VfoxSdkVersion) {
-        val family = (browser.tree.model.root as DefaultMutableTreeNode).firstChild as DefaultMutableTreeNode
-        val node = family.children().asSequence().filterIsInstance<DefaultMutableTreeNode>().single { it.userObject == version }
+        val root = browser.tree.model.root as DefaultMutableTreeNode
+        val node = root.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>()
+            .single { it.userObject == version }
         browser.tree.selectionPath = TreePath(node.path)
     }
 

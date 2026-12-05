@@ -16,27 +16,33 @@ SDKs:
 | Python | Project Structure → SDKs (Python SDK) |
 | Go | Settings → Go → GOROOT list |
 | Node.js | Settings → Languages & Frameworks → Node.js interpreter combo |
-| Maven / Gradle | Maven home; Gradle **Gradle JVM** combo |
-| Everything else | The vfox tool window and the terminal/run environments |
+| Maven / Gradle | Maven home and Gradle distribution (opt-in) |
+| Deno / Terraform | Project Deno and Terraform executable paths (opt-in) |
+| Dart, Flutter, PHP, Ruby, Rust, .NET, Elixir, Erlang and selected build tools | Manual path candidates in the vfox tool window |
+| Everything else | Local PATH candidates and terminal/run environments |
 
 Coverage is driven by one catalogue ([`VfoxSdkCatalog`](src/main/kotlin/com/dr5hx/vfox/inject/VfoxSdkCatalog.kt))
-that maps each vfox plugin to how far the IDE can be wired to it. Three levels exist:
+that maps each vfox plugin to how far the IDE can be wired to it:
 
 - **SDK candidate** — registered in the IDE's SDK table through a real `SdkType` (Java, Kotlin,
   Python). Which `SdkType` is chosen is a class name resolved at run time, so the integration
   degrades to nothing in a product that lacks it instead of failing to load.
 - **Dedicated** — registered through the IDE's own model where that model is not an `SdkType` (Go's
   `GoSdkList`, Node's interpreter list).
-- **Build tool** — wired into a build tool rather than the SDK table (Maven home, Gradle JVM).
-- **Env only** — a vfox plugin with no IDE SDK model (Rust, Ruby, Deno, Zig, …) is still listed in
-  the tool window and exported into `PATH`/variables, so its tooling is on `PATH` inside the IDE even
-  though there is no SDK to pick.
+- **Build tool** — writes a build-tool setting rather than joining the SDK table (Maven, Gradle,
+  Terraform).
+- **Project setting** — writes a tool-specific setting without registering an SDK, such as Deno's
+  executable path.
+- **Manual candidates** — copy a verified SDK, interpreter, launcher or toolchain path from the
+  vfox tool window and choose it yourself. This does not register it or change any setting.
+- **Env only** — listed in the tool window and exported into `PATH`/variables without an IDE
+  settings adapter, even if some IDE products support that tool natively.
 
-`vfox available` lists 44 plugins; every one is in the catalogue, so adding support for a new one
-that maps onto an existing `SdkType` is a single row.
+Tools outside the catalogue still get environment integration. A tool that maps onto an existing
+`SdkType` can be added as a catalogue entry.
 
 It runs in IntelliJ IDEA, WebStorm, PyCharm, GoLand, DataGrip and other IntelliJ Platform products.
-Each integration is enabled only where the bundled plugin it needs is present: the same build loads in
+Each integration runs only where its required IDE plugin is enabled: the same build loads in
 WebStorm (no Java plugin) and PyCharm (no Java, no Go) without failing.
 
 ## SDK discovery and registration
@@ -62,9 +68,13 @@ installation changes in the tool window always read the installation again.
   `VfoxService.SCAN_COMPLETED` and refreshes itself rather than showing "not scanned yet" until the
   user rescans by hand.
 
-Build-tool integrations that change how builds run (terminal, Gradle JVM, Maven home, Run
-configurations) are **off by default** except the terminal. Applying a project’s declared SDKs is
-enabled by default; you can change either behavior in Settings → Tools → vfox SDKs.
+Build-tool and path-specific integrations (Gradle JVM, Gradle distribution, Maven home, Deno,
+Terraform, Run configurations) are **off by default**. Terminal environment injection and applying a
+project's declared SDK defaults are on by default. **Settings → Tools → vfox SDKs** shows these two
+common switches and the active vfox path. **Advanced settings** is collapsed by default. Inside,
+**Project integrations** groups options by tool, **SDK registration** controls SDK candidates, and
+**Paths and diagnostics** groups the custom executable, notifications, and logs. Only enabled IDE
+plugins' options appear under Project integrations.
 
 ## Install
 
@@ -78,7 +88,7 @@ which is what the JetBrains Marketplace checks before re-signing a plugin with i
 - An IntelliJ Platform IDE, build 262 or newer.
 - A vfox installation. It does not have to be on the IDE's `PATH` — if the IDE was launched from a
   desktop shortcut it usually will not be, so point the plugin at the executable under
-  Settings → Tools → vfox SDKs (or leave it blank and let auto-detection look on `PATH`, then in
+  Settings → Tools → vfox SDKs → Advanced settings (or leave it blank and let auto-detection look on `PATH`, then in
   the conventional install locations). The vfox *home* needs no setting: it is found from
   `VFOX_HOME`, `~/.vfox` or `~/.version-fox`.
 
@@ -88,13 +98,15 @@ versions require the executable. These management actions have been tested with 
 
 ## Usage
 
-1. **Settings → Tools → vfox SDKs** — set the vfox executable only if it is not on the IDE's `PATH`;
-   choose which SDK kinds to register, and enable the build-tool integrations you want.
+1. **Settings → Tools → vfox SDKs** — check the vfox path and common options. Expand **Advanced
+   settings** to set a custom executable, choose SDK registration, or enable more integrations.
 2. In the **vfox** tool window, expand an SDK or type a version to find it. A globe beside the version
    means it is active globally. A plain folder means it is active in this project. A globe sharing the
    folder’s outline means the same version is active in both scopes. Where vfox labels a release —
    **LTS**, **stable**, **JavaFX** and the like — the label follows the version number. Hover over a
-   version to read its scope and SDK home path.
+   version to read its full version label, scope and home path. Narrow tool windows place the list
+   above details; wide ones place them side by side. The two layouts remember their divider sizes
+   independently.
    **Project declaration** identifies a match from a parent project, a version range, a legacy file or a link.
    **Global declaration** marks the installed match for a global prefix such as `22`.
    A Java version also names its vendor there — `Temurin`, `Zulu`, `Liberica`, `Corretto` and the like,
@@ -102,11 +114,12 @@ versions require the executable. These management actions have been tested with 
    distribution suffix is the OpenJDK build.
 3. Right-click a version, or select it with the keyboard and press **Shift+F10**. **Use in this project**
    and **Use globally** act on that version. An active scope offers **Clear** in the same place. The menu
-   also lets you copy its path or uninstall that version. The same scope controls appear in the version
-   details. Clearing a project selection restores the applicable fallback, including the global version.
+   also lets you copy its path or uninstall that version. Version details group the same controls
+   next to the current **Project** and **Global** declarations. Clearing a project selection restores
+   the applicable fallback, including the global version.
    Select an SDK family to see its project and global selections. Click a version there to jump to it,
    or right-click the family to install another version of that SDK.
-4. Open **+ → Manage vfox plugins…** to add, refresh or remove an SDK manager. The one list holds every
+4. Open **More actions → Manage vfox plugins…** to add, refresh or remove an SDK manager. The one list holds every
    plugin you can manage: installed ones come first with a check mark, the release installed here and the
    registry's version when it is genuinely newer. The catalog entries below show the versions your
    registry advertises. Type in the field to narrow the list, then select a row and press
@@ -115,13 +128,14 @@ versions require the executable. These management actions have been tested with 
    Removal shows the affected versions for confirmation. Refreshing re-reads the plugin definition and
    keeps the SDK versions it already manages — you can also right-click an SDK family and choose
    **Update vfox plugin**.
-   Choose **+ → Install SDK version…** to download a version for an installed plugin. For Java, choose the
+   Click **+** to open **Install SDK version…** and download a version for an installed plugin. For Java, choose the
    JDK distribution before selecting a release. The list shows support notes such as LTS and lets you
    filter to LTS releases when available. To install a version missing from the list, select **Enter
    manually** and type it for the chosen distribution. The plugin selectors show the installed plugin
    version, and the add list shows versions from your configured vfox registry.
 5. Management actions use the configured vfox executable and refresh open tool windows on completion.
-   The refresh icon rescans manually. **More actions** contains **Register SDKs in IDE**, **Scan details** and **Open log**.
+   The refresh icon rescans manually. **More actions** also contains **Register SDKs in IDE**,
+   **Scan details** and **Open log**.
 
 Automatic scan notifications can include a per-SDK count (for example `java (5), nodejs (6),
 python (1)`). A manual rescan updates the open tool window directly. Both notifications and logging
@@ -235,10 +249,78 @@ The Project SDK has one slot, so the plugin picks the first declared version it 
 IDE's SDK table, in the order Java, Python, Kotlin. Node.js and Go are set independently in their
 own project settings. If nothing matches or the correct SDK is already selected, nothing is changed.
 
-Resolution is what makes the build-tool integrations work: Maven's home, Gradle's JVM and the
-terminal environment bind the *resolved* version, so a declaration that does not match an install
-byte-for-byte still takes effect instead of silently doing nothing. The tool window shows both
-(`java@11 -> 11.0.16+8-librca`), and an unmatched declaration is shown as declared, unresolved.
+Project SDKs and build-tool settings share one refresh step. Integrations requiring an IDE plugin
+load only through that plugin's optional descriptor. A missing adapter, disabled setting or
+unresolved installation leaves the IDE setting unchanged and does not affect terminal injection.
+Use **Open log** to see each attempted IDE update separately from the vfox selection.
+
+### Manual path candidates
+
+Select an installed version and choose **Show manual candidates…** in its details or right-click
+menu. The chooser explains where a path can be used, lists the candidate types, and shows the full
+path only for the current choice. It copies only the one you select. It does
+not add an entry to the IDE's native SDK list, install an IDE plugin, change a vfox declaration,
+or choose a project version. Discovery runs only on demand and does not run any executable.
+
+- Dart, Flutter, PHP, Ruby, Rust, .NET, Elixir and Erlang show paths appropriate to their native
+  settings when the installation layout can be recognized.
+- Clang, GCC ARM, MinGW-w64, CMake, Make, Ninja, Scala, Groovy, Grails, TinyGo and Tomcat show
+  paths for manual use. They do not replace imported builds, profiles, toolchains or server setups.
+- Other tools without a settings adapter show local PATH directories; no IDE SDK is implied.
+
+A candidate must exist inside the selected vfox installation. The copy action checks it again if
+files have moved or the version has been removed. The log records the operation, not the path.
+
+### Maven and Gradle distributions
+
+Under **Settings → Tools → vfox SDKs → Advanced settings → Project integrations**, enable
+**Maven → Installation** or **Gradle → Distribution**. Activate the desired installed version
+**for the project** in the vfox tool window. If already declared, use **Rescan** or reopen the
+project. These settings are independent of the common project SDK switch and **Gradle → JDK**.
+
+| Project declaration | IDE setting updated |
+|---|---|
+| `maven` | **Build Tools → Maven → Maven home path** |
+| `gradle` | **Build Tools → Gradle → Distribution** for the Gradle build linked at the IDE project root |
+
+The integration requires the corresponding IDE plugin and a matching local vfox installation.
+It keeps Maven and Gradle Wrapper settings and does not modify Wrapper files or the Gradle JVM.
+It skips an unlinked Gradle build; link the build and rescan. Turning off an integration or
+clearing a project selection stops future writes without reverting the previous IDE setting.
+
+### Deno and Terraform executable paths
+
+Under **Settings → Tools → vfox SDKs → Advanced settings → Project integrations**, enable
+**Deno → Executable** or **Terraform → Executable**. Activate an installed version **for the project**,
+or rescan or reopen a project that already declares it. Both options are off by default.
+
+- **Deno** requires the JetBrains [Deno plugin](https://plugins.jetbrains.com/plugin/14382-deno).
+  Only its project executable path changes. A project that disabled Deno stays disabled, and the
+  selected JavaScript runtime stays unchanged. Restart a running Deno language service if it still
+  uses the previous executable.
+- **Terraform** requires JetBrains [Terraform and HCL](https://plugins.jetbrains.com/plugin/7808-terraform-and-hcl).
+  Only **Tools → Terraform Tools → Terraform executable path** changes. Remote paths, OpenTofu,
+  Terragrunt, Terraform files, and `required_version` are left alone. Choose a compatible version;
+  Terraform still enforces its own version constraint.
+
+No tool is started when its path is written. An absent IDE plugin leaves the project setting in
+place and does not disable vfox's terminal environment integration.
+
+### Set the project's Maven Wrapper version
+
+[Apache Maven Wrapper](https://maven.apache.org/wrapper/) pins Maven independently of the IDE's
+Maven home. In a project with `.mvn/wrapper/maven-wrapper.properties` at its root, right-click an
+installed Maven release and choose **Set project Maven Wrapper to …**. Review the old and new
+versions before confirming. If the action is missing after adding a wrapper, use **Rescan**.
+
+This changes only the existing `distributionUrl` for a recognized HTTPS Apache Maven layout.
+It keeps the mirror and archive type. An existing distribution SHA-256, custom URL, unsaved edit
+or changed file is left untouched. No wrapper files are created, and Maven is not downloaded or run.
+The next `mvnw` use, including in CI, follows the new pin. Normal opening, rescan, and vfox version
+activation still leave both wrappers unchanged.
+
+The tool window shows both the declared version and the matching installation
+(`java@11 -> 11.0.16+8-librca`). If nothing matches, no project setting is changed.
 
 ## Building
 
@@ -258,9 +340,9 @@ under `system*/` (matching `idea.plugins.path` out of the command line does not 
 where the JDK returns an empty command line for nearly every process). Nothing outside this project's
 sandbox is touched, so an unrelated IDE the user has open is never affected.
 
-The project compiles against IntelliJ IDEA Ultimate because it is the only edition bundling every
-SDK ecosystem it integrates with; Python and Go are resolved as marketplace plugins pinned per
-platform build.
+The project compiles against IntelliJ IDEA Ultimate for the bundled Java and JavaScript APIs.
+Go, Deno, and Terraform and HCL are pinned Marketplace dependencies for compilation and tests;
+the vfox plugin does not bundle them. Python SDK support is detected at runtime.
 
 ## Publishing to JetBrains Marketplace
 
@@ -334,7 +416,7 @@ src/main/kotlin/com/dr5hx/vfox/
 ├── core/           vfox discovery: home locator, CLI runner, scanner, project resolver, JSON
 ├── inject/         SDK registration: the catalogue, the generic SdkType injector, the candidate
 │                   reduction, the project-initializer extension point, Go/Node adapters
-├── buildtools/     Terminal / Gradle JVM / Maven home / Run-configuration integration
+├── buildtools/     Terminal / Maven home / Gradle JVM and distribution / Run configurations
 ├── settings/       Persistent settings and their settings page
 ├── ui/             The vfox tool window
 ├── VfoxBundle.kt   The localized message accessor for every user-visible string

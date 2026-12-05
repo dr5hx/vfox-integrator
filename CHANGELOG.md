@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-05
+
+- Apply the project's vfox Maven home and local Gradle distribution after project activation, a
+  rescan or reopening, when opted in. Preserve Maven and Gradle Wrappers and leave the Gradle JVM
+  unchanged. Log the result of the IDE update separately from the vfox selection.
+- Route existing project SDK and build-tool writes through a shared eligibility check and action log.
+  A missing adapter or a failed update does not block the remaining integrations or terminal use.
+- Add a confirmed project action to set an existing Maven Wrapper's pinned distribution from an
+  installed Maven release. Leave checksums, custom URLs and normal project activation unchanged.
+- Add separate opt-ins for project Deno and Terraform executable paths via their optional IDE plugins.
+  Preserve the JavaScript runtime and remote paths; do not run either executable or modify Terraform files.
+- Offer read-only manual SDK, interpreter and toolchain paths for installed secondary tools, plus
+  PATH directories for environment-only tools. Copying a candidate does not change IDE or vfox settings.
+- Show SDK synchronization and terminal injection up front. In Advanced settings, group integrations
+  by tool with compact labels, and keep paths and diagnostics together. Saved values and defaults
+  are unchanged.
+- Adapt the installed-version tool window to the dock width. Group project and global actions by
+  scope, expose Install directly, and keep full manual-candidate paths in the preview, not every row.
+- Clarify that the optional custom vfox path overrides detection. Leave it empty to auto-detect.
+
 ## [1.1.4] - 2026-12-03
 
 - Project opens within one minute reuse a successful SDK scan. New scans run at most two `vfox info`
@@ -163,7 +183,8 @@ installed version as a selectable SDK candidate in JetBrains IDEs.
   build runs in IntelliJ IDEA, WebStorm, PyCharm, GoLand and DataGrip. On start-up the plugin scans
   vfox in the background.
 
-[Unreleased]: https://github.com/dr5hx/vfox-integrator/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/dr5hx/vfox-integrator/compare/v1.1.5...HEAD
+[1.1.5]: https://github.com/dr5hx/vfox-integrator/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.1...v1.1.4
 [1.0.1]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.0-alpha01...v1.0.0

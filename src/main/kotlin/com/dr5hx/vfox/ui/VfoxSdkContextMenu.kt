@@ -1,7 +1,9 @@
 package com.dr5hx.vfox.ui
 
 import com.dr5hx.vfox.VfoxBundle.message
+import com.dr5hx.vfox.buildtools.VfoxMavenWrapper
 import com.dr5hx.vfox.core.VfoxOperation
+import com.dr5hx.vfox.inject.VfoxManualCandidates
 import com.dr5hx.vfox.inject.VfoxSdkCatalog
 import com.dr5hx.vfox.model.VfoxScope
 import com.dr5hx.vfox.model.VfoxSdkVersion
@@ -27,6 +29,9 @@ internal class VfoxSdkContextMenu(
     private val install: (String) -> Unit,
     private val uninstall: (String, String) -> Unit,
     private val updatePlugin: (String) -> Unit,
+    private val hasMavenWrapper: () -> Boolean = { false },
+    private val updateMavenWrapper: (String) -> Unit = {},
+    private val showManualCandidates: ((VfoxSdkVersion) -> Unit)? = null,
 ) {
     fun installOnTree(parent: Disposable) {
         val tree = browser.tree
@@ -79,6 +84,14 @@ internal class VfoxSdkContextMenu(
                     val row = current()
                     !busy() && row != null && browser.scopeActions(row).any { it.enabled && it.operation == choice.operation }
                 }, description, choice.operation.scope.icon) { select(choice.operation) })
+            }
+            if (target.sdk == "maven" && VfoxMavenWrapper.isReleaseVersion(target.version) && hasMavenWrapper()) {
+                add(action(message("context.mavenWrapper", target.version), {
+                    !busy() && current() != null && hasMavenWrapper()
+                }) { updateMavenWrapper(target.version) })
+            }
+            if (VfoxManualCandidates.isOffered(target.sdk)) showManualCandidates?.let { show ->
+                add(action(message("candidate.view"), { !busy() && current() == target }) { show(target) })
             }
             addSeparator()
             val installPath = installationPath(target)

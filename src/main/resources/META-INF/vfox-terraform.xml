@@ -1,0 +1,6 @@
+<!-- Loaded only with JetBrains' optional Terraform and HCL plugin. -->
+<idea-plugin>
+    <extensions defaultExtensionNs="com.dr5hx.vfox">
+        <projectInitializer implementation="com.dr5hx.vfox.buildtools.VfoxTerraformPathInjector"/>
+    </extensions>
+</idea-plugin>
