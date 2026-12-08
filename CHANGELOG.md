@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-09
+
+### Fixed
+
+- Keep matching `.vfox/sdks` links in project settings for Maven, Gradle, Deno, Terraform, and Go.
+  Use the selected version’s installation directory when there is no matching link.
+- Report an invalid Go installation without changing the project SDK.
+
 ## [1.1.5] - 2026-12-05
 
 - Apply the project's vfox Maven home and local Gradle distribution after project activation, a
@@ -183,7 +191,8 @@ installed version as a selectable SDK candidate in JetBrains IDEs.
   build runs in IntelliJ IDEA, WebStorm, PyCharm, GoLand and DataGrip. On start-up the plugin scans
   vfox in the background.
 
-[Unreleased]: https://github.com/dr5hx/vfox-integrator/compare/v1.1.5...HEAD
+[Unreleased]: https://github.com/dr5hx/vfox-integrator/compare/v1.1.6...HEAD
+[1.1.6]: https://github.com/dr5hx/vfox-integrator/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/dr5hx/vfox-integrator/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.1...v1.1.4
 [1.0.1]: https://github.com/dr5hx/vfox-integrator/compare/v1.0.0...v1.0.1

@@ -11,10 +11,9 @@ internal abstract class VfoxLocalToolInitializer(final override val integration:
 
     final override suspend fun apply(project: Project, homes: Map<String, String>): Outcome {
         val root = project.basePath?.let(::localAbsolutePath) ?: return Outcome.skipped("project is not local")
-        // Store the installation rather than a link that can change or disappear on unuse.
-        val path = localAbsolutePath(homes.getValue(tool))?.toFile()?.canonicalPath?.let(::localAbsolutePath)
-            ?: return Outcome.skipped("installation is not local")
-        return applyHome(project, root, path)
+        val home = localAbsolutePath(homes.getValue(tool)) ?: return Outcome.skipped("installation is not local")
+        if (isWindowsUncPath(home.toRealPath().toString())) return Outcome.skipped("installation is not local")
+        return applyHome(project, root, home)
     }
 
     protected abstract suspend fun applyHome(project: Project, root: Path, home: Path): Outcome

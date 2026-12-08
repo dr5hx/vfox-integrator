@@ -22,6 +22,7 @@ internal class VfoxMavenHomeInjector : VfoxLocalToolInitializer(VfoxProjectInteg
         }
         if (!MavenUtil.isValidMavenHome(home)) return Outcome.failed("invalid Maven installation")
         val target = MavenInSpecificPath(home.toString())
+        val updated = if (home.startsWith(root)) "Maven home updated to a project path" else "Maven home updated"
         return commitProjectSetting(project) {
             val settings = manager.generalSettings
             when (settings.mavenHomeType) {
@@ -29,7 +30,7 @@ internal class VfoxMavenHomeInjector : VfoxLocalToolInitializer(VfoxProjectInteg
                 MavenWrapper -> Outcome.skipped("Maven Wrapper retained")
                 previous -> {
                     settings.mavenHomeType = target
-                    Outcome.succeeded("Maven home updated")
+                    Outcome.succeeded(updated)
                 }
                 else -> Outcome.skipped("Maven home changed while applying")
             }

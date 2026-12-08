@@ -41,7 +41,8 @@ internal class VfoxGradleDistributionInjector : VfoxLocalToolInitializer(VfoxPro
                 else -> {
                     linked.gradleHomePath = home
                     linked.distributionType = DistributionType.LOCAL
-                    Outcome.succeeded("Gradle distribution updated")
+                    val detail = if (home.startsWith(root)) "Gradle distribution updated to a project path" else "Gradle distribution updated"
+                    Outcome.succeeded(detail)
                 }
             }
         }

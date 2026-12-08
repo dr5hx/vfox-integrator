@@ -247,7 +247,8 @@ without changing the project's settings.
 Only versions selected for the project are considered, not inherited vfox global versions.
 The Project SDK has one slot, so the plugin picks the first declared version it can find in the
 IDE's SDK table, in the order Java, Python, Kotlin. Node.js and Go are set independently in their
-own project settings. If nothing matches or the correct SDK is already selected, nothing is changed.
+own project settings. Go prefers the project’s `.vfox/sdks/golang` link when it points to the selected version.
+If nothing matches or the correct SDK is already selected, nothing is changed.
 
 Project SDKs and build-tool settings share one refresh step. Integrations requiring an IDE plugin
 load only through that plugin's optional descriptor. A missing adapter, disabled setting or
@@ -284,6 +285,8 @@ project. These settings are independent of the common project SDK switch and **G
 | `gradle` | **Build Tools → Gradle → Distribution** for the Gradle build linked at the IDE project root |
 
 The integration requires the corresponding IDE plugin and a matching local vfox installation.
+Maven and Gradle use their `.vfox/sdks` link when it points to the selected version.
+Without a matching link, the IDE uses the selected version’s installation directory.
 It keeps Maven and Gradle Wrapper settings and does not modify Wrapper files or the Gradle JVM.
 It skips an unlinked Gradle build; link the build and rescan. Turning off an integration or
 clearing a project selection stops future writes without reverting the previous IDE setting.
@@ -293,6 +296,7 @@ clearing a project selection stops future writes without reverting the previous 
 Under **Settings → Tools → vfox SDKs → Advanced settings → Project integrations**, enable
 **Deno → Executable** or **Terraform → Executable**. Activate an installed version **for the project**,
 or rescan or reopen a project that already declares it. Both options are off by default.
+The IDE uses the executable under the project’s `.vfox/sdks` link when it points to the selected version.
 
 - **Deno** requires the JetBrains [Deno plugin](https://plugins.jetbrains.com/plugin/14382-deno).
   Only its project executable path changes. A project that disabled Deno stays disabled, and the

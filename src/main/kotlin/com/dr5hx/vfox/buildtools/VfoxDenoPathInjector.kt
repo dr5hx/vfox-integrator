@@ -12,7 +12,7 @@ import java.nio.file.Path
 internal class VfoxDenoPathInjector : VfoxLocalToolInitializer(VfoxProjectIntegration.DENO) {
     override suspend fun applyHome(project: Project, root: Path, home: Path): Outcome {
         val settings = DenoSettings.getService(project)
-        return updateLocalExecutable(project, home, settings::getDenoPath, settings::setDenoPath) {
+        return updateLocalExecutable(project, root, home, settings::getDenoPath, settings::setDenoPath) {
             "Deno is disabled in the project".takeIf { settings.isDisableDeno() }
         }
     }

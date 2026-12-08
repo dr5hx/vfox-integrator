@@ -13,9 +13,11 @@ import com.dr5hx.vfox.model.VfoxScan
 import com.dr5hx.vfox.model.VfoxSdk
 import com.dr5hx.vfox.model.VfoxSdkVersion
 import com.dr5hx.vfox.settings.VfoxSettings
+import com.goide.sdk.GoSdkService
 import com.intellij.mock.MockProject
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.testFramework.ExtensionTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import kotlinx.coroutines.CancellationException
@@ -42,6 +44,70 @@ class VfoxBuildToolActivationTest : BasePlatformTestCase() {
         declare("maven 3.8.8")
         VfoxProjectSync.refresh(project, "maven")
         assertEquals(MavenInSpecificPath(olderMavenHome.canonicalPath), maven.mavenHomeType)
+    }
+
+    fun testProjectActivationKeepsTheMatchingMavenLinkInIdeSettings() = scenario {
+        declare("maven 3.9.16")
+        withProjectSdkLinks(root, "maven" to mavenHome) { links ->
+            val link = File(links, "maven")
+            VfoxSettings.getInstance().state.injectMavenHome = false
+            val original = maven.mavenHomeType
+            assertOutcome(refresh("maven"), "maven@3.9.16", "skipped", "integration disabled")
+            assertEquals(original, maven.mavenHomeType)
+
+            VfoxSettings.getInstance().state.injectMavenHome = true
+            assertOutcome(refresh("maven"), "maven@3.9.16", "succeeded", "Maven home updated to a project path")
+            assertEquals(MavenInSpecificPath(link.path), maven.mavenHomeType)
+            assertOutcome(refresh("maven"), "maven@3.9.16", "skipped", "already matches")
+
+            declare("maven 3.8.8")
+            assertOutcome(refresh("maven"), "maven@3.8.8", "succeeded", "Maven home updated")
+            assertEquals(MavenInSpecificPath(olderMavenHome.canonicalPath), maven.mavenHomeType)
+        }
+    }
+
+    fun testGradleReplacesTheStoredDistributionPathWithTheProjectLink() = scenario {
+        declare("gradle 8.14.1")
+        refresh("gradle")
+        assertEquals(gradleHome.canonicalFile.toPath(), linked.gradleHomePath)
+
+        withProjectSdkLinks(root, "gradle" to gradleHome) { links ->
+            assertOutcome(refresh("gradle"), "gradle@8.14.1", "succeeded", "Gradle distribution updated to a project path")
+            assertEquals(File(links, "gradle").toPath(), linked.gradleHomePath)
+            assertEquals("existing-jdk", linked.gradleJvm)
+            assertOutcome(refresh("gradle"), "gradle@8.14.1", "skipped", "already matches")
+        }
+    }
+
+    fun testGoReplacesTheStoredSdkPathWithTheProjectLink() = scenario {
+        declare("golang 1.25.0")
+        VfoxSettings.getInstance().state.applyProjectSdkDefaults = true
+        val service = GoSdkService.getInstance(project)
+        val previous = service.getSdk(null)
+        try {
+            LocalFileSystem.getInstance().refreshAndFindFileByNioFile(goHome.toPath())
+            assertOutcome(refresh("golang"), "golang@1.25.0", "succeeded", "Go SDK updated")
+            assertEquals(goHome.toPath(), File(service.getSdk(null).homePath).toPath())
+            withProjectSdkLinks(root, "golang" to goHome) { links ->
+                val link = File(links, "golang")
+                LocalFileSystem.getInstance().refreshAndFindFileByNioFile(link.toPath())
+                assertOutcome(refresh("golang"), "golang@1.25.0", "succeeded", "Go SDK updated to a project path")
+                assertEquals(link.toPath(), File(service.getSdk(null).homePath).toPath())
+                assertOutcome(refresh("golang"), "golang@1.25.0", "skipped", "already matches")
+            }
+        } finally {
+            withContext(Dispatchers.EDT) { service.setSdk(previous) }
+        }
+    }
+
+    fun testGoReportsAnUnrecognizedInstallationWithoutChangingTheProjectSdk() = scenario {
+        declare("golang 1.25.0")
+        VfoxSettings.getInstance().state.applyProjectSdkDefaults = true
+        val service = GoSdkService.getInstance(project)
+        val original = service.getSdk(null).homeUrl
+        assertTrue(goHome.resolve("src/internal/buildcfg/zbootstrap.go").delete())
+        assertOutcome(refresh("golang"), "golang@1.25.0", "failed", "invalid Go installation")
+        assertEquals(original, service.getSdk(null).homeUrl)
     }
 
     fun testActivationUpdatesOnlyTheSelectedBuildToolAndLogsTheActualResult() = scenario {
@@ -283,6 +349,7 @@ class VfoxBuildToolActivationTest : BasePlatformTestCase() {
                         VfoxSdkVersion("maven", "3.8.8", home = fixture.olderMavenHome.path),
                     )),
                     VfoxSdk("gradle", listOf(VfoxSdkVersion("gradle", "8.14.1", home = fixture.gradleHome.path, active = true))),
+                    VfoxSdk("golang", listOf(VfoxSdkVersion("golang", "1.25.0", home = fixture.goHome.path))),
                 )))
                 withContext(Dispatchers.EDT) { fixture.gradle.setLinkedProjectsSettings(listOf(fixture.linked)) }
                 fixture.block()
@@ -313,9 +380,12 @@ class VfoxBuildToolActivationTest : BasePlatformTestCase() {
             distributionType = DistributionType.BUNDLED
             gradleJvm = "existing-jdk"
         }
-        val mavenHome = install(storage, "maven-3.9.16", "bin/mvn", "bin/mvn.cmd", "bin/m2.conf")
+        val mavenHome = install(storage, "v-3.9.16/maven-3.9.16", "bin/mvn", "bin/mvn.cmd", "bin/m2.conf")
         val olderMavenHome = install(storage, "maven-3.8.8", "bin/mvn", "bin/mvn.cmd", "bin/m2.conf")
-        val gradleHome = install(storage, "gradle", "bin/gradle", "bin/gradle.bat", "lib/gradle-core-8.14.1.jar")
+        val gradleHome = install(storage, "v-8.14.1/gradle-8.14.1", "bin/gradle", "bin/gradle.bat", "lib/gradle-core-8.14.1.jar")
+        val goHome = install(storage, "v-1.25.0/golang-1.25.0", "bin/go", "bin/go.exe", "src/internal/buildcfg/zbootstrap.go").apply {
+            resolve("src/internal/buildcfg/zbootstrap.go").writeText("package buildcfg\nconst version = \"go1.25.0\"\n")
+        }
 
         fun declare(vararg versions: String) = declaration.writeText(versions.joinToString("\n", postfix = "\n"))
     }

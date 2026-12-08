@@ -61,6 +61,28 @@ class VfoxExecutableActivationTest : BasePlatformTestCase() {
         }
     }
 
+    fun testExecutableSettingsReplaceStoredPathsWithProjectLinks() = scenario {
+        declare("deno 2.6.0", "terraform 1.11.0")
+        refresh()
+        assertEquals(denoExecutable.canonicalPath, deno.getDenoPath())
+        assertEquals(terraformExecutable.canonicalPath, terraform.toolPath)
+
+        withProjectSdkLinks(root, "deno" to denoHome, "terraform" to terraformHome) { links ->
+            val results = refresh()
+            assertOutcome(results, "deno@2.6.0", "succeeded", "executable path updated to a project path")
+            assertOutcome(results, "terraform@1.11.0", "succeeded", "executable path updated to a project path")
+            assertEquals(File(links, "deno/${denoExecutable.name}").path, deno.getDenoPath())
+            assertEquals(File(links, "terraform/bin/${terraformExecutable.name}").path, terraform.toolPath)
+            val repeated = refresh()
+            assertOutcome(repeated, "deno@2.6.0", "skipped", "executable path already matches")
+            assertOutcome(repeated, "terraform@1.11.0", "skipped", "executable path already matches")
+        }
+
+        refresh()
+        assertEquals(denoExecutable.canonicalPath, deno.getDenoPath())
+        assertEquals(terraformExecutable.canonicalPath, terraform.toolPath)
+    }
+
     fun testDenoDisabledModeAndNonLocalTerraformPathAreNotOverwritten() = scenario {
         declare("deno 2.6", "terraform 1.11")
         val remote = if (SystemInfo.isWindows) "\\\\wsl.localhost\\Ubuntu\\usr\\bin\\terraform" else "ssh://example.test/terraform"
@@ -187,8 +209,8 @@ class VfoxExecutableActivationTest : BasePlatformTestCase() {
         val declaration = File(root, ".tool-versions")
         val deno = DenoSettings.getService(project)
         val terraform = TfProjectSettings.getInstance(project)
-        val denoHome = File(storage, "deno")
-        val terraformHome = File(storage, "terraform")
+        val denoHome = File(storage, "v-2.6.0/deno-2.6.0")
+        val terraformHome = File(storage, "v-1.11.0/terraform-1.11.0")
         val denoExecutable = executable(denoHome, "deno")
         val terraformExecutable = executable(File(terraformHome, "bin"), "terraform")
 

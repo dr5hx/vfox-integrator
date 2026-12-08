@@ -10,6 +10,7 @@ import java.nio.file.Path
 /** Path-only project settings must not replace remote/relative paths or change runtime selection. */
 internal suspend fun VfoxProjectInitializer.updateLocalExecutable(
     project: Project,
+    root: Path,
     home: Path,
     currentPath: () -> String,
     setPath: (String) -> Unit,
@@ -24,10 +25,9 @@ internal suspend fun VfoxProjectInitializer.updateLocalExecutable(
     }
     val executable = listOf(home.resolve(name), home.resolve("bin/$name"))
         .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
-        ?.toRealPath()?.toString()
-        ?.takeIf(::isLocalAbsolute)
+        ?.takeIf { !isWindowsUncPath(it.toRealPath().toString()) }
         ?: return Outcome.failed("installed version has no local $name executable")
-    if (before.isNotBlank() && VfoxPathUtil.sameRealPath(before, executable)) {
+    if (localAbsolutePath(before) == executable) {
         return Outcome.skipped("executable path already matches")
     }
 
@@ -36,8 +36,9 @@ internal suspend fun VfoxProjectInitializer.updateLocalExecutable(
         when {
             currentPath() != before -> Outcome.skipped("executable path changed while applying")
             else -> {
-                setPath(executable)
-                Outcome.succeeded("executable path updated")
+                setPath(executable.toString())
+                val detail = if (executable.startsWith(root)) "executable path updated to a project path" else "executable path updated"
+                Outcome.succeeded(detail)
             }
         }
     }

@@ -12,6 +12,6 @@ import java.nio.file.Path
 internal class VfoxTerraformPathInjector : VfoxLocalToolInitializer(VfoxProjectIntegration.TERRAFORM) {
     override suspend fun applyHome(project: Project, root: Path, home: Path): Outcome {
         val settings = TfProjectSettings.getInstance(project)
-        return updateLocalExecutable(project, home, { settings.toolPath }, { settings.toolPath = it })
+        return updateLocalExecutable(project, root, home, { settings.toolPath }, { settings.toolPath = it })
     }
 }
